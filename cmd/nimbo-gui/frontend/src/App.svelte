@@ -10,6 +10,7 @@
   import Dialog from "./Dialog.svelte";
   import { Events } from "@wailsio/runtime";
   import { App } from "../bindings/github.com/otherworld/nimbo/cmd/nimbo-gui";
+  import { darken, fitAccent, isHex, onAccent } from "./accent";
 
   // Each Wails window loads a different hash route.
   let route = $state(window.location.hash.replace("#", ""));
@@ -31,6 +32,7 @@
     else dark = sysDark.matches;                         // default/unknown -> OS
     if (dark) document.documentElement.setAttribute("data-theme", "dark");
     else document.documentElement.removeAttribute("data-theme");
+    applyAccent(); // a custom accent is fitted per theme
   }
   sysDark.addEventListener("change", applyTheme);
   Events.On("theme", (e: any) => { themeMode = e.data || "system"; applyTheme(); });
@@ -48,35 +50,59 @@
   }
   fetchNcAppearance();
 
-  // Accent the UI with the user's Nextcloud theme colour (every window applies it).
-  function darken(hex: string, f: number): string {
-    const m = hex.replace("#", "");
-    if (m.length !== 6) return hex;
-    const c = [0, 2, 4].map(i => Math.max(0, Math.round(parseInt(m.slice(i, i + 2), 16) * f)));
-    return "#" + c.map(x => x.toString(16).padStart(2, "0")).join("");
-  }
-  function applyAccent(hex: string) {
+  // Accent colour. By default the windows wear the product's own accent: the
+  // stylesheet's valley green pair for the stock brand, or a partner brand's
+  // accentHex. Settings > Appearance can switch to the Nextcloud server's theme
+  // colour instead ("server"), which is what every window did before the
+  // valley-green rebrand.
+  const STOCK_ACCENT = "#5fa05b";
+  let accentSource = "brand";
+  let brandAccent = "";  // the build's accentHex ("" until App.Brand answers)
+  let serverAccent = ""; // the Nextcloud theme colour ("" until known)
+  let customAccent = ""; // the user's own colour, "#RRGGBB" ("" = none)
+  function applyAccent() {
     const root = document.documentElement;
-    if (hex && /^#[0-9a-fA-F]{6}$/.test(hex)) {
+    let hex = "";
+    if (accentSource === "custom" && isHex(customAccent)) {
+      hex = fitAccent(customAccent, root.getAttribute("data-theme") === "dark");
+    } else if (accentSource === "server" && isHex(serverAccent)) hex = serverAccent;
+    else if (isHex(brandAccent) && brandAccent.toLowerCase() !== STOCK_ACCENT) hex = brandAccent;
+    if (hex) {
       root.style.setProperty("--accent", hex);
       root.style.setProperty("--accent-dark", darken(hex, 0.88));
+      root.style.setProperty("--on-accent", onAccent(hex));
     } else {
-      root.style.removeProperty("--accent"); // stylesheet default
+      // The stylesheet's own light/dark pair.
+      root.style.removeProperty("--accent");
       root.style.removeProperty("--accent-dark");
+      root.style.removeProperty("--on-accent");
     }
   }
-  // The engine pushes the theme when it starts (this window may load long before
-  // that — on a fresh install the flyout exists while the user is still signing
-  // in, and on an account switch the colour changes). Re-read the appearance too.
-  Events.On("accent", (e: any) => { applyAccent(e.data || ""); fetchNcAppearance(); });
+  App.Brand()
+    .then((b: any) => { brandAccent = b?.accentHex || ""; applyAccent(); })
+    .catch(() => { /* stock accent */ });
+  App.GetAccentSource()
+    .then((s: string) => { accentSource = s || "brand"; applyAccent(); })
+    .catch(() => { /* brand */ });
+  Events.On("accentSource", (e: any) => { accentSource = e.data || "brand"; applyAccent(); });
+  App.GetCustomAccent()
+    .then((h: string) => { customAccent = h || ""; applyAccent(); })
+    .catch(() => { /* none */ });
+  Events.On("customAccent", (e: any) => { customAccent = e.data || ""; applyAccent(); });
+  // The engine pushes the server theme when it starts (this window may load
+  // long before that: on a fresh install the flyout exists while the user is
+  // still signing in, and on an account switch the colour changes). Re-read
+  // the appearance too.
+  Events.On("accent", (e: any) => { serverAccent = e.data || ""; applyAccent(); fetchNcAppearance(); });
   (async () => {
     // The engine (which fetches the theme) may not be ready at window load, so
     // retry briefly until a colour is available.
     for (let i = 0; i < 12; i++) {
       try {
         const hex = await App.ThemeColor();
-        if (hex && /^#[0-9a-fA-F]{6}$/.test(hex)) {
-          applyAccent(hex);
+        if (isHex(hex)) {
+          serverAccent = hex;
+          applyAccent();
           return;
         }
       } catch { /* default accent */ }

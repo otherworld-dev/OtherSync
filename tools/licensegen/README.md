@@ -1,8 +1,8 @@
-# Nimbo business licences — operations runbook
+# OtherSync business licences — operations runbook
 
-**Internal.** How to issue and manage Nimbo business licences. Not for end users.
+**Internal.** How to issue and manage OtherSync business licences. Not for end users.
 
-A Nimbo business licence is a self-contained, signed token. The app verifies it
+A OtherSync business licence is a self-contained, signed token. The app verifies it
 **offline** against a public key baked into the build — there is no licence
 server. That means:
 
@@ -61,9 +61,9 @@ Flags:
 | `-seats` | Licensed seat count (record-keeping; `0` = unspecified). |
 | `-expires` | `YYYY-MM-DD`; omit for perpetual. |
 | `-tier` | Defaults to `business` (the only paid tier today). |
-| `-id` | Licence id; auto-generated if omitted. |
+| `-id` | Licence id; auto-generated (`OS-…`) if omitted. |
 
-It prints a token like `NIMBO-LIC-1.…`. **Email that token to the customer.**
+It prints a token like `OTHERSYNC-LIC-1.…`. **Email that token to the customer.**
 Keep a record of who you issued which `id` to (a simple spreadsheet is fine).
 
 ---

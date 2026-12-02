@@ -126,6 +126,11 @@ type App struct {
 	// setupPrev holds an account's folder setup while its setup asks whether
 	// to keep the files in a folder it recorded provisionally (guarded by setupMu).
 	setupPrev map[string]setupFolder
+	// setupReturn maps a newly added account to the account that was shown
+	// before it signed in. Setup works on the shown account, so the new one is
+	// shown while its setup runs and the earlier one comes back once it ends
+	// (guarded by setupMu).
+	setupReturn map[string]string
 	// leftoversSwept: the once-per-launch clean-up of leftover roots has run.
 	leftoversSwept atomic.Bool
 	preMountAdopt  *adoptPending
@@ -2287,6 +2292,91 @@ func (a *App) SetTheme(mode string) {
 	if a.app != nil {
 		a.app.Event.Emit("theme", mode)
 	}
+}
+
+// GetAccentSource returns where the windows take their accent colour from:
+// "brand" (default, the product's own accent), "server" (the Nextcloud
+// server's theme colour, as every version before the valley-green rebrand
+// did) or "custom" (the user's own colour, GetCustomAccent).
+func (a *App) GetAccentSource() string {
+	if d, err := config.Resolve(); err == nil {
+		if s, e := d.LoadSettings(); e == nil {
+			return normalizeAccentSource(s.AccentSource, s.AccentCustom)
+		}
+	}
+	return "brand"
+}
+
+// normalizeAccentSource maps a stored source to one the windows understand:
+// anything unknown is "brand", and "custom" needs a colour to be custom.
+func normalizeAccentSource(src, custom string) string {
+	switch {
+	case src == "server":
+		return "server"
+	case src == "custom" && validAccentHex(custom):
+		return "custom"
+	}
+	return "brand"
+}
+
+// validAccentHex reports whether s is a "#RRGGBB" colour.
+func validAccentHex(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for _, c := range s[1:] {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
+			return false
+		}
+	}
+	return true
+}
+
+// SetAccentSource persists the accent source and tells every window to
+// re-apply its accent. "custom" only sticks once a custom colour is saved.
+func (a *App) SetAccentSource(src string) {
+	if src != "server" && src != "custom" {
+		src = "brand"
+	}
+	if d, err := config.Resolve(); err == nil {
+		_ = d.UpdateSettings(func(s *config.Settings) {
+			s.AccentSource = src
+			src = normalizeAccentSource(s.AccentSource, s.AccentCustom)
+		})
+	}
+	if a.app != nil {
+		a.app.Event.Emit("accentSource", src)
+	}
+}
+
+// GetCustomAccent returns the user's own accent ("#RRGGBB"), or "" if none.
+func (a *App) GetCustomAccent() string {
+	if d, err := config.Resolve(); err == nil {
+		if s, e := d.LoadSettings(); e == nil && validAccentHex(s.AccentCustom) {
+			return strings.ToUpper(s.AccentCustom)
+		}
+	}
+	return ""
+}
+
+// SetCustomAccent saves the user's own accent and switches to it. Returns
+// false (and changes nothing) unless hex is a "#RRGGBB" colour.
+func (a *App) SetCustomAccent(hex string) bool {
+	hex = strings.ToUpper(strings.TrimSpace(hex))
+	if !validAccentHex(hex) {
+		return false
+	}
+	if d, err := config.Resolve(); err == nil {
+		_ = d.UpdateSettings(func(s *config.Settings) {
+			s.AccentCustom = hex
+			s.AccentSource = "custom"
+		})
+	}
+	if a.app != nil {
+		a.app.Event.Emit("customAccent", hex)
+		a.app.Event.Emit("accentSource", "custom")
+	}
+	return true
 }
 
 // FlyoutAppearanceDTO carries the flyout's appearance settings to the UI.
@@ -4724,19 +4814,6 @@ func rememberSidebar(on bool, target string) {
 	})
 }
 
-// rememberSidebarEntry records that our own entry is on, pointing at target and
-// shown as name.
-func rememberSidebarEntry(target, name string) {
-	d, err := config.Resolve()
-	if err != nil {
-		return
-	}
-	on := true
-	_ = d.UpdateSettings(func(s *config.Settings) {
-		s.SidebarEnabled, s.SidebarTarget, s.SidebarName = &on, target, name
-	})
-}
-
 // SetSidebar shows or hides the Nimbo entry in the Explorer navigation pane.
 //
 // Which entry depends on the folder. A cloud sync root (on-demand mode, or a
@@ -4753,45 +4830,31 @@ func rememberSidebarEntry(target, name string) {
 func (a *App) SetSidebar(on bool) string {
 	target := a.baseDirOf(a.eng)
 	if a.GetSyncMode() == "ondemand" || cfapi.ShellSyncRootRegistered(target) {
-		if err := shellns.Unregister(); err != nil {
+		if err := a.removeSidebarEntries(); err != nil {
 			return err.Error()
 		}
-		node := cfapi.ShellSyncRootNamespaceCLSID(target)
-		if node == "" {
-			if !on {
-				return "Explorer has no entry for the cloud folder yet, so there is nothing to hide. Try again once the folder shows in Explorer."
-			}
-			// Preference on, target recorded as the sentinel: if the folder later
-			// stops being a sync root, syncSidebar sees an unapplied target and
-			// puts our own entry back.
-			rememberSidebar(true, sidebarSyncRoot)
-			return ""
-		}
-		if err := shellns.SetCloudRootPinned(node, on); err != nil {
+		// Each account's folder has its own node; an account the user hid
+		// stays hidden when the sidebar is turned on.
+		if err := a.pinCloudRoots(target, on); err != nil {
 			return err.Error()
 		}
+		// Recorded as the sentinel: if the folder later stops being a sync
+		// root, syncSidebar sees an unapplied target and puts our own entry back.
 		rememberSidebar(on, sidebarSyncRoot)
 		return ""
 	}
 	if !on {
-		if err := shellns.Unregister(); err != nil {
+		if err := a.removeSidebarEntries(); err != nil {
 			return err.Error()
 		}
 		rememberSidebar(false, "")
 		return ""
 	}
-	if err := os.MkdirAll(target, 0o755); err != nil {
+	// Every account with a folder gets its own entry.
+	if err := a.applySidebarEntries(); err != nil {
 		return err.Error()
 	}
-	icon, err := navIconPath()
-	if err != nil {
-		return err.Error()
-	}
-	name := a.ownSidebarLabel()
-	if err := shellns.Register(sidebarIconFolder(), name, target, icon); err != nil {
-		return err.Error()
-	}
-	rememberSidebarEntry(target, name)
+	rememberSidebar(true, "")
 	return ""
 }
 
@@ -4841,66 +4904,90 @@ func (a *App) syncSidebar() {
 		// never retrying a removal that silently failed. The cost of getting it
 		// wrong that way is a permanent duplicate; the cost of retrying is one
 		// task run per launch (a second or two, waited for).
-		if err := shellns.Unregister(); err != nil {
+		if err := a.removeSidebarEntries(); err != nil {
 			slog.Warn("could not drop the duplicate navigation-pane entry", "err", err)
 			return // leave the record alone so the next launch retries
 		}
 		slog.Info("removed the duplicate navigation-pane entry; the cloud sync root provides it", "dir", target)
 		recorded, _, _ := sidebarChoice()
-		if recorded == nil {
-			// Never chosen: Windows shows the node, and SidebarEnabled says so.
-			rememberSidebar(true, sidebarSyncRoot)
-			return
+		on := true // never chosen: Windows shows the node, and SidebarEnabled says so
+		if recorded != nil {
+			on = *recorded
 		}
-		a.applyCloudRootChoice(target, *recorded)
+		if err := a.pinCloudRoots(target, on); err != nil {
+			slog.Warn("could not apply the sidebar choice to every cloud folder's entry", "err", err)
+			if recorded != nil {
+				return
+			}
+		}
+		rememberSidebar(on, sidebarSyncRoot)
 		return
 	}
 	if !a.sidebarWanted() {
 		return
 	}
-	name := a.ownSidebarLabel()
-	if recorded, applied, appliedName := sidebarChoice(); recorded != nil && applied == target && appliedName == name {
-		return // already applied for this folder, under this label
+	// One entry per account, each written only when it differs from the
+	// record (see applySidebarEntries).
+	if err := a.applySidebarEntries(); err != nil {
+		slog.Warn("sidebar entries not all applied", "err", err)
 	}
-	icon, err := navIconPath()
-	if err != nil {
-		slog.Warn("sidebar icon unavailable", "err", err)
-		return
-	}
-	if err := shellns.Register(sidebarIconFolder(), name, target, icon); err != nil {
-		slog.Warn("sidebar registration failed", "err", err)
-		return
-	}
-	rememberSidebarEntry(target, name)
 }
 
-// applyCloudRootChoice hides or shows the node Windows supplies for target's
-// cloud sync root so that it matches want, then records the choice. The
-// out-of-container round trip is skipped when the node already agrees: that
-// key is only ever written outside the container (by Windows, or by our task),
-// so unlike our own entry's keys a read of it from inside is not shadowed by a
-// private copy. The node can lag the registration by a moment, so it is given
-// a short while to appear before the choice is left for the next launch.
-func (a *App) applyCloudRootChoice(target string, want bool) {
+// pinCloudRoots shows or hides the node Windows supplies for each mounted
+// cloud sync root: shown when the sidebar is on and the root's account is not
+// one the user hid. With nothing mounted (a live folder that is a sync root),
+// fallback's node is set instead. Returns the first failure.
+func (a *App) pinCloudRoots(fallback string, on bool) error {
+	hidden := map[string]bool{}
+	if _, st, ok := accountsAndDirs(); ok {
+		for _, acc := range st.Accounts {
+			hidden[acc.ID] = acc.HideSidebar
+		}
+	}
+	mounts := a.mounts()
+	if len(mounts) == 0 {
+		return pinCloudRoot(fallback, on)
+	}
+	var first error
+	for dir, m := range mounts {
+		if err := pinCloudRoot(dir, on && !hidden[m.accountID]); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// pinCloudRoot hides or shows the node Windows supplies for target's cloud
+// sync root so that it matches want. The out-of-container round trip is
+// skipped when the node already agrees: that key is only ever written outside
+// the container (by Windows, or by our task), so unlike our own entry's keys a
+// read of it from inside is not shadowed by a private copy. The node can lag
+// the registration by a moment, so it is given a short while to appear.
+func pinCloudRoot(target string, want bool) error {
+	if target == "" {
+		return nil
+	}
 	node := cfapi.ShellSyncRootNamespaceCLSID(target)
 	for i := 0; node == "" && i < 8; i++ {
 		time.Sleep(250 * time.Millisecond)
 		node = cfapi.ShellSyncRootNamespaceCLSID(target)
 	}
 	if node == "" {
-		slog.Warn("cloud sync root has no navigation-pane node to apply the sidebar choice to", "dir", target, "shown", want)
-		return
+		if want {
+			return nil // Windows creates it shown
+		}
+		slog.Warn("cloud sync root has no navigation-pane node to hide", "dir", target)
+		return errors.New("Explorer has no entry for the cloud folder yet, so there is nothing to hide. Try again once the folder shows in Explorer.")
 	}
 	if pinned, ok := shellns.CloudRootPinned(node); ok && pinned == want {
-		rememberSidebar(want, sidebarSyncRoot)
-		return
+		return nil
 	}
 	if err := shellns.SetCloudRootPinned(node, want); err != nil {
 		slog.Warn("could not apply the sidebar choice to the cloud folder's entry", "dir", target, "shown", want, "err", err)
-		return
+		return err
 	}
 	slog.Info("applied the sidebar choice to the cloud folder's navigation-pane entry", "dir", target, "shown", want)
-	rememberSidebar(want, sidebarSyncRoot)
+	return nil
 }
 
 // navIconPath writes the embedded app icon to the config dir and returns its
@@ -5153,6 +5240,9 @@ type AccountEntryDTO struct {
 	SidebarName  string `json:"sidebarName"`
 	SidebarAuto  string `json:"sidebarAuto"`
 	SidebarLabel string `json:"sidebarLabel"`
+	// SidebarShown is whether this account has an entry in the sidebar when
+	// the sidebar option is on (the user can hide one account's).
+	SidebarShown bool `json:"sidebarShown"`
 }
 
 // accountEntry builds one account's list entry. The engine-derived fields
@@ -5163,7 +5253,7 @@ func accountEntry(ac account.Account, all []account.Account, defID, status strin
 		ID: ac.ID, User: ac.LoginName, Server: ac.ServerURL,
 		Active: ac.ID == defID, Status: status,
 		SidebarName: ac.Label, SidebarAuto: autoSidebarLabel(ac, all),
-		SidebarLabel: sidebarLabel(ac, all),
+		SidebarLabel: sidebarLabel(ac, all), SidebarShown: !ac.HideSidebar,
 	}
 	if ac.Local != nil {
 		e.LocalAddress, e.LocalPinned = ac.Local.Address, ac.Local.Pin != ""
@@ -5247,7 +5337,8 @@ func (a *App) SwitchAccount(id string) string {
 }
 
 // AddAccount opens the sign-in window to connect another Nextcloud account.
-// The completed login becomes the active account (see account.Complete).
+// The new account is shown while its setup runs, then the account that was
+// shown before comes back (returnAfterSetup): adding one keeps the main one.
 func (a *App) AddAccount() { a.showLoginFor("") }
 
 // RemoveAccount disconnects a NON-active account and clears its sync setup and
@@ -5424,7 +5515,7 @@ func (a *App) SignOut(acct string, clearData bool) string {
 	}
 	// No account left: the live-mode sidebar entry has nothing to point at.
 	if !moreAccounts {
-		if err := shellns.Unregister(); err != nil {
+		if err := a.removeSidebarEntries(); err != nil {
 			slog.Warn("could not remove the sidebar entry after signing out", "err", err)
 		}
 	}
@@ -5851,12 +5942,19 @@ func (a *App) setupClosed() {
 	// never chosen.
 	a.restoreSetupFolder(eng)
 	if a.GetSyncMode() != "ondemand" || eng.StoredBaseDir() != "" {
+		a.emit("setup:done")
+		go func() {
+			a.syncSidebar()
+			a.returnAfterSetup(eng.Account.ID)
+		}()
 		return
 	}
 	slog.Info("setup closed without choosing a folder; using the default", "account", eng.Account.LoginName)
 	go func() {
 		a.mountAccountOnDemand()
 		a.syncSidebar()
+		a.emit("setup:done")
+		a.returnAfterSetup(eng.Account.ID)
 	}()
 }
 
@@ -5917,6 +6015,13 @@ func (a *App) CompleteSetup(localDir, mode string) string {
 	msg := a.completeSetup(localDir, mode)
 	if msg == "" {
 		a.endSetup(id)
+		a.emit("setup:done")
+		// Its folder is chosen now, so it can have its sidebar entry; then the
+		// account that was shown before it was added is shown again.
+		go func() {
+			a.syncSidebar()
+			a.returnAfterSetup(id)
+		}()
 	}
 	return msg
 }

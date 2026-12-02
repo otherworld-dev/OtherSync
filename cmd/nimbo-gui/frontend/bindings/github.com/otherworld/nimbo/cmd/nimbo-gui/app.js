@@ -42,7 +42,8 @@ export function ActivateLicence(token) {
 
 /**
  * AddAccount opens the sign-in window to connect another Nextcloud account.
- * The completed login becomes the active account (see account.Complete).
+ * The new account is shown while its setup runs, then the account that was
+ * shown before comes back (returnAfterSetup): adding one keeps the main one.
  * @returns {$CancellablePromise<void>}
  */
 export function AddAccount() {
@@ -476,6 +477,17 @@ export function FreeSpace(dir) {
 }
 
 /**
+ * GetAccentSource returns where the windows take their accent colour from:
+ * "brand" (default, the product's own accent), "server" (the Nextcloud
+ * server's theme colour, as every version before the valley-green rebrand
+ * did) or "custom" (the user's own colour, GetCustomAccent).
+ * @returns {$CancellablePromise<string>}
+ */
+export function GetAccentSource() {
+    return $Call.ByID(93174160);
+}
+
+/**
  * GetAllowedFilenames returns the filenames the user permits even when normally
  * blocked (the builtin web-config block — .htaccess/.htpasswd/.user.ini — or the
  * server's forbidden list).
@@ -504,6 +516,14 @@ export function GetBaseDir(acct) {
  */
 export function GetConflictPolicy() {
     return $Call.ByID(2413247111);
+}
+
+/**
+ * GetCustomAccent returns the user's own accent ("#RRGGBB"), or "" if none.
+ * @returns {$CancellablePromise<string>}
+ */
+export function GetCustomAccent() {
+    return $Call.ByID(967905746);
 }
 
 /**
@@ -1133,6 +1153,16 @@ export function Search(term) {
 }
 
 /**
+ * SetAccentSource persists the accent source and tells every window to
+ * re-apply its accent. "custom" only sticks once a custom colour is saved.
+ * @param {string} src
+ * @returns {$CancellablePromise<void>}
+ */
+export function SetAccentSource(src) {
+    return $Call.ByID(2240079996, src);
+}
+
+/**
  * SetAccountSidebarName sets the name an account's Explorer sidebar entry is
  * shown under ("" goes back to the automatic one) and renames the entry
  * straight away. It returns "" or a message to show.
@@ -1142,6 +1172,18 @@ export function Search(term) {
  */
 export function SetAccountSidebarName(id, name) {
     return $Call.ByID(1293671913, id, name);
+}
+
+/**
+ * SetAccountSidebarShown shows or hides one account's Explorer sidebar entry
+ * (the sidebar option itself stays as it is) and applies it straight away. It
+ * returns "" or a message to show.
+ * @param {string} id
+ * @param {boolean} shown
+ * @returns {$CancellablePromise<string>}
+ */
+export function SetAccountSidebarShown(id, shown) {
+    return $Call.ByID(3337918875, id, shown);
 }
 
 /**
@@ -1205,6 +1247,16 @@ export function SetBetaUpdates(on) {
  */
 export function SetConflictPolicy(policy) {
     return $Call.ByID(2608990779, policy);
+}
+
+/**
+ * SetCustomAccent saves the user's own accent and switches to it. Returns
+ * false (and changes nothing) unless hex is a "#RRGGBB" colour.
+ * @param {string} hex
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function SetCustomAccent(hex) {
+    return $Call.ByID(2766029334, hex);
 }
 
 /**

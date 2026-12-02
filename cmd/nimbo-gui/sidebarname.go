@@ -49,15 +49,6 @@ func autoSidebarLabel(acc account.Account, all []account.Account) string {
 	return product + " - " + acc.LoginName
 }
 
-// ownSidebarLabel is the label for our own entry (live mode), which points at
-// the shown account's folder (GetBaseDir) and so is named after that account.
-func (a *App) ownSidebarLabel() string {
-	if a.eng == nil {
-		return brand.Current.Name
-	}
-	return sidebarLabelFor(a.eng.Account)
-}
-
 // sidebarLabelFor is sidebarLabel against the configured accounts. The
 // account is looked up again by ID because a running engine holds the record
 // it started with, and the user can rename the entry since then.
@@ -119,8 +110,7 @@ func (a *App) SetAccountSidebarName(id, name string) string {
 }
 
 // applySidebarLabel renames the account's entries now rather than at the next
-// start: each of its on-demand roots, and our own live-mode entry when it
-// points at this account's folder (it follows the shown account).
+// start: each of its on-demand roots, or its own live-mode entry.
 func (a *App) applySidebarLabel(id string) {
 	label := ""
 	if _, st, ok := accountsAndDirs(); ok {
@@ -142,8 +132,8 @@ func (a *App) applySidebarLabel(id string) {
 		}
 		slog.Info("renamed the folder's sidebar entry", "dir", dir, "name", label)
 	}
-	if a.eng != nil && a.eng.Account.ID == id && a.GetSyncMode() != "ondemand" {
-		a.syncSidebar() // rewrites our entry: its recorded name no longer matches
+	if a.GetSyncMode() != "ondemand" {
+		a.syncSidebar() // rewrites its entry: the recorded name no longer matches
 	}
 }
 
@@ -151,3 +141,38 @@ func (a *App) applySidebarLabel(id string) {
 // sidebar entry's icon (shellns.Register). It is a folder existing installs
 // already have, so it follows brand.InstalledName and stays "Nimbo".
 func sidebarIconFolder() string { return brand.Current.InstalledName() }
+
+// SetAccountSidebarShown shows or hides one account's Explorer sidebar entry
+// (the sidebar option itself stays as it is) and applies it straight away. It
+// returns "" or a message to show.
+func (a *App) SetAccountSidebarShown(id string, shown bool) string {
+	d, err := config.Resolve()
+	if err != nil {
+		return err.Error()
+	}
+	if err := account.Update(d.AccountsFile(), func(st *account.Store) error {
+		acc, ok := st.Find(id)
+		if !ok {
+			return errors.New("That account is no longer set up on this PC.")
+		}
+		acc.HideSidebar = !shown
+		st.Upsert(acc)
+		return nil
+	}); err != nil {
+		return err.Error()
+	}
+	defer a.emit("account")
+	if !a.sidebarWanted() {
+		return "" // nothing is shown while the sidebar option is off
+	}
+	if a.GetSyncMode() == "ondemand" {
+		if err := a.pinCloudRoots("", true); err != nil {
+			return err.Error()
+		}
+		return ""
+	}
+	if err := a.applySidebarEntries(); err != nil {
+		return err.Error()
+	}
+	return ""
+}

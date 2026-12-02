@@ -1,6 +1,6 @@
 // Android output for the stock brand: the OtherSync family mark.
 //
-// The adaptive icon is the mark split into its two layers: the night tile's
+// The adaptive icon is the mark split into its two layers: the slate tile's
 // radial gradient full-bleed in the background, and the ring, glow, sync
 // glyph and centre point in the foreground. The geometry is brandmark's own
 // (GeometryFor), drawn in the 512-unit design space inside one <group> that
@@ -18,17 +18,16 @@ import (
 	"github.com/otherworld/nimbo/internal/brandmark"
 )
 
-// The sheet's night gradient (brandmark keeps its own copy unexported).
+// The sheet's tile gradient.
 var (
-	nightCentre = color.RGBA{0x12, 0x20, 0x2B, 0xff}
-	nightEdge   = color.RGBA{0x0A, 0x0F, 0x16, 0xff}
+	tileCentre = brandmark.TileCentre()
+	tileEdge   = brandmark.TileEdge()
 )
 
 // ringSafeFill is how much of the 66dp safe zone the ring's outer edge spans.
-// The master's ring spans 376 of the 512 tile (73%); 80% of the safe zone is
-// 52.8dp, which is 73% of the 72dp a launcher shows, so the phone icon keeps
-// the desktop tile's proportions.
-const ringSafeFill = 0.80
+// The sheet's Android export (Exports/othersync/android) runs the ring's outer
+// edge right to the safe zone.
+const ringSafeFill = 1.0
 
 // markScale is dp per design unit for the launcher layers.
 func markScale(g brandmark.Geometry) float64 {
@@ -44,32 +43,33 @@ type markPalette struct {
 	ring, glyph, dot     color.RGBA
 }
 
-// stockPalette is the sheet's own colours: night tile, teal ring.
+// stockPalette is the sheet's own colours: slate tile, valley-green ring.
 var stockPalette = markPalette{
-	label:      "night",
-	tileCentre: nightCentre, tileEdge: nightEdge,
-	ring: brandmark.Teal, glyph: brandmark.Paper, dot: brandmark.Glow,
+	label:      "slate",
+	tileCentre: tileCentre, tileEdge: tileEdge,
+	ring: brandmark.Ring, glyph: brandmark.Chalk, dot: brandmark.Dot,
 }
 
 // markVariants are the supporter launcher icons (Android activity-aliases
-// LauncherForest/Ember/Slate): the same mark, geometry and safe-zone scale,
-// each in its own palette. The ring keeps at least 7:1 contrast against its
-// tile so it still reads at 48 px.
+// LauncherForest/Ember/Slate): the same mark, geometry and safe-zone scale on
+// the same slate tile, each ringed in an Other family colour (rebrand brief,
+// Nov 2026). The ring holds at least 3:1 against the tile so it still reads
+// at 48 px (pinned by TestMarkVariantsReadable).
 var markVariants = map[string]markPalette{
 	"forest": {
 		name: "forest", label: "Forest",
-		tileCentre: color.RGBA{0x11, 0x2A, 0x1C, 0xff}, tileEdge: color.RGBA{0x07, 0x14, 0x0D, 0xff},
-		ring: color.RGBA{0x5E, 0xE3, 0x6A, 0xff}, glyph: color.RGBA{0xF2, 0xEF, 0xE6, 0xff}, dot: color.RGBA{0xBB, 0xF7, 0xC4, 0xff},
+		tileCentre: tileCentre, tileEdge: tileEdge,
+		ring: color.RGBA{0x4E, 0x9A, 0x9A, 0xff}, glyph: brandmark.Chalk, dot: color.RGBA{0x4E, 0x9A, 0x9A, 0xff}, // estuary teal
 	},
 	"ember": {
 		name: "ember", label: "Ember",
-		tileCentre: color.RGBA{0x26, 0x16, 0x0E, 0xff}, tileEdge: color.RGBA{0x14, 0x0A, 0x06, 0xff},
-		ring: color.RGBA{0xFB, 0x92, 0x3C, 0xff}, glyph: color.RGBA{0xFA, 0xF0, 0xE1, 0xff}, dot: color.RGBA{0xFC, 0xD3, 0x4D, 0xff},
+		tileCentre: tileCentre, tileEdge: tileEdge,
+		ring: color.RGBA{0xD9, 0x77, 0x3C, 0xff}, glyph: brandmark.Chalk, dot: color.RGBA{0xD9, 0x77, 0x3C, 0xff}, // gorse orange
 	},
 	"slate": {
 		name: "slate", label: "Slate",
-		tileCentre: color.RGBA{0x26, 0x32, 0x41, 0xff}, tileEdge: color.RGBA{0x13, 0x1A, 0x24, 0xff},
-		ring: color.RGBA{0xCB, 0xD5, 0xE1, 0xff}, glyph: color.RGBA{0xFF, 0xFF, 0xFF, 0xff}, dot: color.RGBA{0x93, 0xC5, 0xFD, 0xff},
+		tileCentre: tileCentre, tileEdge: tileEdge,
+		ring: color.RGBA{0x6A, 0x92, 0xBC, 0xff}, glyph: brandmark.Chalk, dot: color.RGBA{0x6A, 0x92, 0xBC, 0xff}, // slate blue
 	},
 }
 
@@ -102,7 +102,7 @@ const markHeader = `<?xml version="1.0" encoding="utf-8"?>
      %s -->
 `
 
-// markBackgroundVector is the night tile's radial gradient, full-bleed: the
+// markBackgroundVector is the slate tile's radial gradient, full-bleed: the
 // launcher applies its own mask. The gradient sits where it sits on the
 // desktop tile (centre 50%/42%, radius 65% of the tile), with the tile laid
 // over the foreground's scale.
