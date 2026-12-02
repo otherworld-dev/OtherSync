@@ -938,7 +938,7 @@
           {#if lic.hasLicence && lic.err}<br /><span style="color:var(--danger)">Installed licence: {lic.err}.</span>{/if}
         </p>
         <div class="addrow">
-          <input placeholder="NIMBO-LIC-1.…" bind:value={licInput} onkeydown={(e) => e.key === "Enter" && activateLicence()} />
+          <input placeholder="OTHERSYNC-LIC-1.…" bind:value={licInput} onkeydown={(e) => e.key === "Enter" && activateLicence()} />
           <button disabled={licBusy} onclick={activateLicence}>Activate</button>
         </div>
       {/if}

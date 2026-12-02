@@ -1,5 +1,5 @@
 // Command licensegen is Otherworld Dev Ltd's licence-signing tool. It generates
-// the Ed25519 signing keypair (once) and issues Nimbo business licences. The
+// the Ed25519 signing keypair (once) and issues OtherSync business licences. The
 // PRIVATE key it writes must be kept secret and backed up — it is the only
 // thing that can mint valid licences, and it never ships in the app.
 //
@@ -110,7 +110,7 @@ func sign(args []string) {
 	if licID == "" {
 		var r [6]byte
 		_, _ = rand.Read(r[:])
-		licID = "NL-" + base64.RawURLEncoding.EncodeToString(r[:])
+		licID = "OS-" + base64.RawURLEncoding.EncodeToString(r[:])
 	}
 	claims := license.Claims{
 		Customer: *customer,
@@ -125,7 +125,7 @@ func sign(args []string) {
 		panic(err)
 	}
 	sig := ed25519.Sign(ed25519.PrivateKey(priv), payload)
-	token := "NIMBO-LIC-1." +
+	token := "OTHERSYNC-LIC-1." +
 		base64.RawURLEncoding.EncodeToString(payload) + "." +
 		base64.RawURLEncoding.EncodeToString(sig)
 
