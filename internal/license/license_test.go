@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -22,11 +23,11 @@ func issue(t *testing.T, c Claims) string {
 	t.Cleanup(func() { SigningPublicKey = orig })
 	payload, _ := json.Marshal(c)
 	sig := ed25519.Sign(priv, payload)
-	return "NIMBO-LIC-1." + base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(sig)
+	return "OTHERSYNC-LIC-1." + base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
 func TestVerifyValid(t *testing.T) {
-	tok := issue(t, Claims{Customer: "Acme Ltd", Tier: TierBusiness, Seats: 50, Issued: "2026-06-14", ID: "NL-1"})
+	tok := issue(t, Claims{Customer: "Acme Ltd", Tier: TierBusiness, Seats: 50, Issued: "2026-06-14", ID: "OS-1"})
 	c, err := Verify(tok)
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
@@ -37,12 +38,12 @@ func TestVerifyValid(t *testing.T) {
 }
 
 func TestVerifyRejectsTamper(t *testing.T) {
-	tok := issue(t, Claims{Customer: "Acme Ltd", Tier: TierBusiness, ID: "NL-1"})
+	tok := issue(t, Claims{Customer: "Acme Ltd", Tier: TierBusiness, ID: "OS-1"})
 	// Flip the customer in the payload but keep the original signature.
-	forged, _ := json.Marshal(Claims{Customer: "Acme Ltd PIRATE", Tier: TierBusiness, ID: "NL-1"})
+	forged, _ := json.Marshal(Claims{Customer: "Acme Ltd PIRATE", Tier: TierBusiness, ID: "OS-1"})
 	parts := []byte(tok)
 	_ = parts
-	bad := "NIMBO-LIC-1." + base64.RawURLEncoding.EncodeToString(forged) + "." + tok[len(tok)-43:]
+	bad := "OTHERSYNC-LIC-1." + base64.RawURLEncoding.EncodeToString(forged) + "." + tok[len(tok)-43:]
 	if _, err := Verify(bad); err == nil {
 		t.Fatal("tampered payload accepted")
 	}
@@ -53,17 +54,33 @@ func TestVerifyRejectsWrongKey(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	payload, _ := json.Marshal(Claims{Customer: "Nobody", Tier: TierBusiness})
 	sig := ed25519.Sign(priv, payload)
-	tok := "NIMBO-LIC-1." + base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(sig)
+	tok := "OTHERSYNC-LIC-1." + base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(sig)
 	if _, err := Verify(tok); err == nil {
 		t.Fatal("token signed by an untrusted key was accepted")
 	}
 }
 
 func TestVerifyMalformed(t *testing.T) {
-	for _, tok := range []string{"", "garbage", "NIMBO-LIC-1.onlyonepart", "NIMBO-LIC-1.!!!.@@@"} {
+	for _, tok := range []string{"", "garbage", "OTHERSYNC-LIC-1.onlyonepart", "OTHERSYNC-LIC-1.!!!.@@@"} {
 		if _, err := Verify(tok); err == nil {
 			t.Errorf("Verify(%q) accepted a malformed token", tok)
 		}
+	}
+}
+
+func TestVerifyRejectsOldPrefix(t *testing.T) {
+	// Correctly signed, so only the prefix can be the reason it is refused.
+	body := strings.TrimPrefix(issue(t, Claims{Customer: "Acme Ltd", Tier: TierBusiness, ID: "OS-1"}), tokenPrefix)
+	old := "NIMBO-LIC-1." + body
+	if _, err := Verify(old); err == nil {
+		t.Error("key with the old NIMBO-LIC-1 prefix was accepted")
+	}
+	if in := Evaluate(old, time.Now()); in.Licensed || in.Allows(TierBusiness) {
+		t.Errorf("old prefix unlocked business: %+v", in)
+	}
+	// A key pasted with no prefix is still fine.
+	if _, err := Verify(body); err != nil {
+		t.Errorf("key with no prefix refused: %v", err)
 	}
 }
 
@@ -121,10 +138,10 @@ func TestSaveLoadRemove(t *testing.T) {
 	if Load(p) != "" {
 		t.Error("missing file should load as empty")
 	}
-	if err := Save(p, "  NIMBO-LIC-1.abc.def \n"); err != nil {
+	if err := Save(p, "  OTHERSYNC-LIC-1.abc.def \n"); err != nil {
 		t.Fatal(err)
 	}
-	if got := Load(p); got != "NIMBO-LIC-1.abc.def" {
+	if got := Load(p); got != "OTHERSYNC-LIC-1.abc.def" {
 		t.Errorf("round-trip = %q", got)
 	}
 	if err := Remove(p); err != nil {
