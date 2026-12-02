@@ -3,6 +3,37 @@
 All notable changes to OtherSync (formerly Nimbo) are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-02
+
+A new look in the Other family colours, and each account gets its own entry in
+the Explorer sidebar.
+
+### Added
+
+- Each account has its own entry in the Explorer sidebar, and its page in
+  Settings has a box to show or hide it.
+- Settings → General → Accent colour: use OtherSync's own green, the Nextcloud
+  server's colour or a custom colour, which is adjusted for light and dark so it
+  stays readable.
+- Android: the same accent choice in Settings. The supporter colours are now the
+  Other family ones, with a custom colour as well, and a colour you had already
+  chosen moves to the nearest one.
+
+### Changed
+
+- New icon and colours on Windows and Android: a valley-green mark on slate, with
+  chalk and slate backgrounds. Windows use OtherSync's green by default rather
+  than the server's colour, and the Explorer badges have matching colours.
+- Business licence keys start OTHERSYNC-LIC-1. and keys with the old NIMBO-LIC-1.
+  prefix are refused. None were ever issued.
+
+### Fixed
+
+- Adding an account no longer moves the first account's Explorer sidebar entry to
+  the new one, and the account you were on is shown again once setup ends.
+- Settings shows the folder chosen during a new account's setup straight away.
+- After an update, OtherSync is started again if it closes just after relaunching.
+
 ## [0.4.1] - 2026-11-13
 
 0.4.0 was tagged but never published, so everything it had ships here, along with
