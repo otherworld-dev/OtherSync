@@ -15,7 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
 import java.net.URLDecoder
 
-/** Otherworld Services keys: "owr_live_" + 20 characters of its alphabet. */
+/** OWS supporter keys: "owr_live_" + 20 characters of its alphabet. */
 private val KEY_SHAPE = Regex("^owr_live_[abcdefghjkmnpqrstvwxyz23456789]{20}$")
 
 const val RECHECK_AFTER_MS = 3L * 24 * 60 * 60 * 1000

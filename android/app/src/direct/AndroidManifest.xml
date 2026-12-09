@@ -2,9 +2,9 @@
 <!--
     Direct (non-Play) build only: the checkout success page's "Add to Nimbo"
     button opens nimbo-supporter://add?key=… and lands here. The key is
-    checked against Otherworld Services before anything unlocks, so a forged
-    link can do nothing. Merged into MainActivity's declaration in the main
-    manifest.
+    checked against Otherworld Web Services (OWS) before anything unlocks,
+    so a forged link can do nothing. Merged into MainActivity's declaration
+    in the main manifest.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
