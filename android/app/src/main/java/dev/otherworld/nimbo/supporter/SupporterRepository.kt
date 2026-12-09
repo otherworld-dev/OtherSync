@@ -1,9 +1,9 @@
 /*
  * SupporterRepository.kt — the one seam between the shared supporter UI and
  * how a build takes payment. `play` implements it with Google Play Billing,
- * `direct` with Otherworld Services supporter keys; each flavour also supplies
- * `createSupporterRepository(context, scope)` and the `SupportActions()`
- * composable in this same package.
+ * `direct` with Otherworld Web Services (OWS) supporter keys; each flavour
+ * also supplies `createSupporterRepository(context, scope)` and the
+ * `SupportActions()` composable in this same package.
  */
 package dev.otherworld.nimbo.supporter
 
