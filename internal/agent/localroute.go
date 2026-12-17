@@ -73,6 +73,7 @@ func (e *Engine) Route() (route, reason string) { return e.client.Route() }
 // id to store as LocalRoute.RootID. addr is host:port; pin "" = OS trust.
 func (e *Engine) CheckLocalRoute(ctx context.Context, addr, pin string) (string, error) {
 	c := transport.New(e.Account.ServerURL, e.Account.LoginName, e.secret)
+	c.SetUserID(e.Account.UserID)
 	if err := c.SetLocalRoute(addr, pin, ""); err != nil {
 		return "", err
 	}

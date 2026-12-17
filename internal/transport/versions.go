@@ -15,7 +15,7 @@ type FileVersion struct {
 	Size     int64
 }
 
-func (c *Client) versionsBase() string { return "/remote.php/dav/versions/" + c.user }
+func (c *Client) versionsBase() string { return "/remote.php/dav/versions/" + c.UserID() }
 
 const versionsPropfind = `<?xml version="1.0" encoding="UTF-8"?>
 <d:propfind xmlns:d="DAV:">

@@ -15,7 +15,12 @@ import (
 type Account struct {
 	ID        string `json:"id"`        // stable identifier, derived from server + user
 	ServerURL string `json:"serverURL"` // base URL, no trailing slash
-	LoginName string `json:"loginName"` // the Nextcloud login/user name
+	LoginName string `json:"loginName"` // the Nextcloud login name: what the account signs in with
+	// UserID is the Nextcloud user ID, asked of the server each time the
+	// account starts and never saved. It names the DAV paths and owns locks;
+	// it differs from LoginName for someone who signs in with an email
+	// address or an LDAP login (GitHub #41). Use DAVUser, not this.
+	UserID string `json:"-"`
 	// Local is the optional local network route: an address Nimbo dials
 	// instead of ServerURL's host while it is reachable and proves to be the
 	// same server. nil = off. Only ever set on https:// accounts. Spec:
@@ -45,9 +50,18 @@ func newID(serverURL, loginName string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// DAVUser is the user ID when the server has told us it, else the login
+// name, which is the same thing for most accounts.
+func (a Account) DAVUser() string {
+	if a.UserID != "" {
+		return a.UserID
+	}
+	return a.LoginName
+}
+
 // DAVRoot returns the WebDAV files endpoint for this account.
 func (a Account) DAVRoot() string {
-	return a.ServerURL + "/remote.php/dav/files/" + a.LoginName
+	return a.ServerURL + "/remote.php/dav/files/" + a.DAVUser()
 }
 
 // Address names the account the way Nextcloud's own clients do, "login@host"

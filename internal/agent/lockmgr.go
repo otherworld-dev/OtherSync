@@ -562,7 +562,7 @@ func (e *Engine) NoteRemoteLocks(mountDir, remoteRoot, listed string, entries []
 			continue
 		}
 		examined[rel] = true
-		if !en.Lock.HeldByOther(e.Account.LoginName) {
+		if !en.Lock.HeldByOther(e.Account.DAVUser()) {
 			continue
 		}
 		locked = append(locked, LockedFile{

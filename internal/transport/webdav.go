@@ -163,7 +163,7 @@ func (e Entry) OnMount() bool {
 
 // davBase is the path prefix for this account's files endpoint.
 func (c *Client) davBase() string {
-	return "/remote.php/dav/files/" + c.user
+	return "/remote.php/dav/files/" + c.UserID()
 }
 
 // davURL builds an absolute WebDAV URL for a files-root-relative path.

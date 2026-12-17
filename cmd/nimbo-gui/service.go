@@ -1960,7 +1960,7 @@ func (a *App) uploadWithConflictFor(eng *agent.Engine, etags *etagStore) func(ct
 		// this error rather than treating it as a failure.
 		if eng.LockingAvailable() {
 			if ent, ok, err := eng.StatRemote(ctx, remotePath); err == nil && ok &&
-				ent.Lock.HeldByOther(eng.Account.LoginName) {
+				ent.Lock.HeldByOther(eng.Account.DAVUser()) {
 				return fmt.Errorf("%s: %w", remotePath, vfs.ErrHeldByLock)
 			}
 		}
@@ -3793,7 +3793,7 @@ func (a *App) Diagnostics() DiagnosticsDTO {
 			dto.ObservedLocks = append(dto.ObservedLocks, LockDTO{
 				Path: f.Path, Owner: f.Who(), Summary: f.Summary(), OwnerType: int(f.OwnerType),
 				Since: since, Account: eng.Account.LoginName,
-				LocalDir: f.LocalDir, CanUnlock: f.CanUnlock(eng.Account.LoginName, now),
+				LocalDir: f.LocalDir, CanUnlock: f.CanUnlock(eng.Account.DAVUser(), now),
 			})
 		}
 	}
