@@ -18,7 +18,7 @@ import (
 
 // uploadsURL builds an absolute URL under this account's uploads endpoint.
 func (c *Client) uploadsURL(suffix string) string {
-	return c.server + "/remote.php/dav/uploads/" + c.user + suffix
+	return c.server + "/remote.php/dav/uploads/" + c.UserID() + suffix
 }
 
 // CreateUpload creates the temporary upload collection for an upload session.

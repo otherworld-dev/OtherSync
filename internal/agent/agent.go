@@ -355,6 +355,17 @@ func NewEngineFor(ctx context.Context, accountID string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The DAV paths name the user ID, not the login (GitHub #41). If the
+	// lookup fails the login name stays in use, which is right for most
+	// accounts; it is asked again at the next start.
+	if id, err := client.ResolveUserID(ctx); err != nil {
+		slog.Warn("could not look up the user ID; using the login name", "account", acc.LoginName, "err", err)
+	} else {
+		acc.UserID = id
+		if id != acc.LoginName {
+			slog.Info("account signs in with a login that is not its user ID", "login", acc.LoginName, "userID", id)
+		}
+	}
 	names := append(append([]string{}, caps.Files.ForbiddenFilenames...), caps.Files.BlacklistedFiles...)
 	var allowed, escapeExts []string
 	if s, serr := d.LoadSettings(); serr == nil {
@@ -4709,7 +4720,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 
 	var heldUploads []string
 	if e.LockingAvailable() {
-		examined, lockedNow := lockScan(remote, e.Account.LoginName, p.LocalDir, p.RemoteRoot)
+		examined, lockedNow := lockScan(remote, e.Account.DAVUser(), p.LocalDir, p.RemoteRoot)
 		// Whatever this pass deletes locally is gone, locks and all (#744).
 		var deleted []string
 		for _, a := range actions {
@@ -4731,7 +4742,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		// Hold back uploads to files somebody else is editing. Uploading now would
 		// hand THEM the conflict when they save, despite them having done nothing
 		// wrong; waiting puts it on whoever ignored the warning instead.
-		actions, heldUploads = engine.FilterLocked(actions, remote, e.Account.LoginName)
+		actions, heldUploads = engine.FilterLocked(actions, remote, e.Account.DAVUser())
 		for _, rel := range heldUploads {
 			slog.Info("holding an upload: someone else has the file open", "path", rel)
 		}

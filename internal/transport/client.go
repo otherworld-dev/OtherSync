@@ -26,8 +26,13 @@ import (
 // safe for concurrent use.
 type Client struct {
 	server string // base URL, no trailing slash
-	user   string
+	user   string // login name: what the app password belongs to, so it signs every request
 	pass   string // app password
+	// userID is the Nextcloud user ID that names this account's DAV paths
+	// (files, uploads, trash, versions). It is the login name until
+	// ResolveUserID asks the server, and only differs for someone who signs
+	// in with an email address or an LDAP login (GitHub #41).
+	userID atomic.Pointer[string]
 	hc     *http.Client
 	router *router // hc's transport: public + optional local network route (route.go)
 
@@ -114,6 +119,15 @@ func (c *Client) Server() string { return c.server }
 
 // User returns the login name.
 func (c *Client) User() string { return c.user }
+
+// UserID returns the user ID the DAV paths use: the server's answer once
+// ResolveUserID has run, the login name before that.
+func (c *Client) UserID() string {
+	if p := c.userID.Load(); p != nil {
+		return *p
+	}
+	return c.user
+}
 
 // NewRequest builds a request to an absolute URL (typically produced by one of
 // the endpoint helpers) with auth and the standard user agent applied.

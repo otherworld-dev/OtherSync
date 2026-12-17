@@ -45,7 +45,7 @@ func (e *Engine) UnlockStale(ctx context.Context, localDir, rel string) error {
 }
 
 func (e *Engine) unlockStale(ctx context.Context, cl staleUnlocker, localDir, rel string, now time.Time) error {
-	login := e.Account.LoginName
+	login := e.Account.DAVUser() // a file's owner and a lock's owner are user IDs
 	f, ok := e.lockedEntry(localDir, rel)
 	if !ok {
 		return nil // already gone from the list: nothing left to clear

@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/otherworld/nimbo/internal/account"
 	"github.com/otherworld/nimbo/internal/config"
@@ -135,5 +136,13 @@ func clientForDefault() (*transport.Client, account.Account, error) {
 	if err != nil {
 		return nil, account.Account{}, err
 	}
-	return transport.New(acc.ServerURL, acc.LoginName, secret), acc, nil
+	c := transport.New(acc.ServerURL, acc.LoginName, secret)
+	// DAV paths name the user ID, which differs from the login for an email
+	// sign-in (GitHub #41); on failure the login name is the best guess.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if id, err := c.ResolveUserID(ctx); err == nil {
+		acc.UserID = id
+	}
+	return c, acc, nil
 }
