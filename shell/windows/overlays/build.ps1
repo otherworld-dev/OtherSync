@@ -27,7 +27,7 @@ $args = @(
     "-static", "-static-libgcc", "-static-libstdc++",
     "overlays.cpp", $res, "overlays.def",
     "-o", $dll,
-    "-lole32", "-luuid", "-ladvapi32", "-lshlwapi"
+    "-lole32", "-luuid", "-ladvapi32", "-lshlwapi", "-lshell32", "-lgdi32", "-lwindowscodecs"
 )
 & g++ @args
 if ($LASTEXITCODE -ne 0) {

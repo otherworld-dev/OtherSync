@@ -6,10 +6,8 @@
 package overlay
 
 import (
-	"bufio"
 	"context"
 	"net"
-	"strings"
 	"unsafe"
 
 	"github.com/Microsoft/go-winio"
@@ -20,20 +18,14 @@ import (
 // name compiled into the overlay DLL.
 const PipeName = `\\.\pipe\Nimbo-overlay`
 
-// requestPrefix is the line protocol the shell extension uses:
-//
-//	RETRIEVE_FILE_STATUS:<absolute-path>\n   (request)
-//	STATUS:<STATE>:<absolute-path>\n         (reply; STATE = OK|SYNC|WARN|NONE)
-const requestPrefix = "RETRIEVE_FILE_STATUS:"
-
-// Server answers shell-overlay status queries over a named pipe.
+// Server answers shell-extension queries over a named pipe. The protocol
+// itself lives in protocol.go (platform-neutral, so it is tested everywhere).
 type Server struct {
 	ln net.Listener
 }
 
-// Serve starts the pipe server. statusFn maps an absolute path to a state
-// string ("ok"/"sync"/"warn"/"none"). The server runs until ctx is cancelled.
-func Serve(ctx context.Context, statusFn func(string) string) (*Server, error) {
+// Serve starts the pipe server. The server runs until ctx is cancelled.
+func Serve(ctx context.Context, h Handlers) (*Server, error) {
 	ln, err := winio.ListenPipe(PipeName, &winio.PipeConfig{
 		// Grant access to authenticated users so explorer.exe (same user) can
 		// connect regardless of integrity-level quirks.
@@ -47,47 +39,37 @@ func Serve(ctx context.Context, statusFn func(string) string) (*Server, error) {
 		<-ctx.Done()
 		_ = ln.Close()
 	}()
-	go s.accept(statusFn)
+	go s.accept(h)
 	return s, nil
 }
 
-func (s *Server) accept(statusFn func(string) string) {
+func (s *Server) accept(h Handlers) {
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
 			return // listener closed
 		}
-		go handle(conn, statusFn)
-	}
-}
-
-func handle(conn net.Conn, statusFn func(string) string) {
-	defer conn.Close()
-	r := bufio.NewReader(conn)
-	w := bufio.NewWriter(conn)
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			return
-		}
-		line = strings.TrimRight(line, "\r\n")
-		if !strings.HasPrefix(line, requestPrefix) {
-			continue
-		}
-		path := line[len(requestPrefix):]
-		state := strings.ToUpper(statusFn(path))
-		if _, err := w.WriteString("STATUS:" + state + ":" + path + "\n"); err != nil {
-			return
-		}
-		if w.Flush() != nil {
-			return
-		}
+		go func() {
+			defer conn.Close()
+			hh := h
+			// Status answers are harmless, but a thumbnail is a picture of the
+			// user's file: only a process running as the same Windows user (the
+			// shell extension inside their own Explorer) may ask for one. The
+			// pipe's DACL lets any signed-in user connect (see above), which on
+			// a shared PC includes the other users.
+			if hh.Thumbnail != nil && !sameUser(conn) {
+				hh.Thumbnail = nil
+			}
+			Handle(conn, hh)
+		}()
 	}
 }
 
 var (
-	shell32            = windows.NewLazySystemDLL("shell32.dll")
-	procSHChangeNotify = shell32.NewProc("SHChangeNotify")
+	kernel32                        = windows.NewLazySystemDLL("kernel32.dll")
+	procGetNamedPipeClientProcessId = kernel32.NewProc("GetNamedPipeClientProcessId")
+	shell32                         = windows.NewLazySystemDLL("shell32.dll")
+	procSHChangeNotify              = shell32.NewProc("SHChangeNotify")
 )
 
 const (
@@ -103,4 +85,44 @@ func NotifyChange(absPath string) {
 		return
 	}
 	_, _, _ = procSHChangeNotify.Call(uintptr(shcneUpdateItem), uintptr(shcnfPathW), uintptr(unsafe.Pointer(p)), 0)
+}
+
+// sameUser reports whether the process on the other end of conn runs as the
+// same Windows user as this one. Any failure to tell counts as "no".
+func sameUser(conn net.Conn) bool {
+	fc, ok := conn.(interface{ Fd() uintptr })
+	if !ok {
+		return false
+	}
+	var pid uint32
+	if r, _, _ := procGetNamedPipeClientProcessId.Call(fc.Fd(), uintptr(unsafe.Pointer(&pid))); r == 0 {
+		return false
+	}
+	client, err := processUser(pid)
+	if err != nil {
+		return false
+	}
+	self, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return false
+	}
+	return windows.EqualSid(client, self.User.Sid)
+}
+
+func processUser(pid uint32) (*windows.SID, error) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(h)
+	var tok windows.Token
+	if err := windows.OpenProcessToken(h, windows.TOKEN_QUERY, &tok); err != nil {
+		return nil, err
+	}
+	defer tok.Close()
+	u, err := tok.GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	return u.User.Sid.Copy()
 }
