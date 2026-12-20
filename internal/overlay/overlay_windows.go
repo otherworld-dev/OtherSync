@@ -51,14 +51,25 @@ func (s *Server) accept(h Handlers) {
 		}
 		go func() {
 			defer conn.Close()
-			Handle(conn, h)
+			hh := h
+			// Status answers are harmless, but a thumbnail is a picture of the
+			// user's file: only a process running as the same Windows user (the
+			// shell extension inside their own Explorer) may ask for one. The
+			// pipe's DACL lets any signed-in user connect (see above), which on
+			// a shared PC includes the other users.
+			if hh.Thumbnail != nil && !sameUser(conn) {
+				hh.Thumbnail = nil
+			}
+			Handle(conn, hh)
 		}()
 	}
 }
 
 var (
-	shell32            = windows.NewLazySystemDLL("shell32.dll")
-	procSHChangeNotify = shell32.NewProc("SHChangeNotify")
+	kernel32                        = windows.NewLazySystemDLL("kernel32.dll")
+	procGetNamedPipeClientProcessId = kernel32.NewProc("GetNamedPipeClientProcessId")
+	shell32                         = windows.NewLazySystemDLL("shell32.dll")
+	procSHChangeNotify              = shell32.NewProc("SHChangeNotify")
 )
 
 const (
@@ -74,4 +85,44 @@ func NotifyChange(absPath string) {
 		return
 	}
 	_, _, _ = procSHChangeNotify.Call(uintptr(shcneUpdateItem), uintptr(shcnfPathW), uintptr(unsafe.Pointer(p)), 0)
+}
+
+// sameUser reports whether the process on the other end of conn runs as the
+// same Windows user as this one. Any failure to tell counts as "no".
+func sameUser(conn net.Conn) bool {
+	fc, ok := conn.(interface{ Fd() uintptr })
+	if !ok {
+		return false
+	}
+	var pid uint32
+	if r, _, _ := procGetNamedPipeClientProcessId.Call(fc.Fd(), uintptr(unsafe.Pointer(&pid))); r == 0 {
+		return false
+	}
+	client, err := processUser(pid)
+	if err != nil {
+		return false
+	}
+	self, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return false
+	}
+	return windows.EqualSid(client, self.User.Sid)
+}
+
+func processUser(pid uint32) (*windows.SID, error) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(h)
+	var tok windows.Token
+	if err := windows.OpenProcessToken(h, windows.TOKEN_QUERY, &tok); err != nil {
+		return nil, err
+	}
+	defer tok.Close()
+	u, err := tok.GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	return u.User.Sid.Copy()
 }

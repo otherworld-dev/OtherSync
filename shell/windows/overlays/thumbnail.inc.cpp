@@ -52,10 +52,15 @@ static void ThumbLog(const wchar_t* fmt, ...) {
     HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
+    // Prefix the host process, so the log shows where Explorer runs us.
+    wchar_t exe[MAX_PATH] = L"?";
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
     wchar_t line[1024];
+    int pre = wsprintfW(line, L"%s[%lu] ", PathFindFileNameW(exe), GetCurrentProcessId());
     va_list ap;
     va_start(ap, fmt);
-    int len = _vsnwprintf(line, 1020, fmt, ap);
+    int len = _vsnwprintf(line + pre, 1020 - pre, fmt, ap);
+    if (len >= 0) len += pre;
     va_end(ap);
     if (len < 0) len = 1019;
     line[len] = L'\n';
@@ -88,6 +93,34 @@ static bool PipeReadExact(HANDLE h, char* dst, DWORD n, ULONGLONG deadline) {
     return true;
 }
 
+// The user a process runs as, copied into out (big enough for any SID).
+static bool ProcessUserSid(HANDLE process, BYTE* out, DWORD outLen) {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &tok)) return false;
+    BYTE buf[256];
+    DWORD n = 0;
+    bool ok = GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &n) &&
+              CopySid(outLen, (PSID)out, ((TOKEN_USER*)buf)->User.Sid);
+    CloseHandle(tok);
+    return ok;
+}
+
+// The image bytes get decoded in this process, so they are only taken from a
+// pipe server running as the same user as us: another user on the PC who
+// created the pipe first would otherwise be feeding images into Explorer.
+static bool PipeServerIsSameUser(HANDLE pipe) {
+    ULONG pid = 0;
+    if (!GetNamedPipeServerProcessId(pipe, &pid)) return false;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return false;
+    BYTE server[SECURITY_MAX_SID_SIZE], self[SECURITY_MAX_SID_SIZE];
+    bool ok = ProcessUserSid(proc, server, sizeof(server)) &&
+              ProcessUserSid(GetCurrentProcess(), self, sizeof(self)) &&
+              EqualSid((PSID)server, (PSID)self);
+    CloseHandle(proc);
+    return ok;
+}
+
 // Asks the app for the server preview of path at most px per side. Empty =
 // none (app not running, file not previewable, server unreachable).
 static std::string QueryThumbnail(const wchar_t* path, UINT px) {
@@ -99,6 +132,11 @@ static std::string QueryThumbnail(const wchar_t* path, UINT px) {
         if (!WaitNamedPipeW(kPipe, 500)) return std::string();
     }
     if (h == INVALID_HANDLE_VALUE) return std::string();
+    if (!PipeServerIsSameUser(h)) {
+        ThumbLog(L"server: pipe owner is not this user, ignored");
+        CloseHandle(h);
+        return std::string();
+    }
 
     char num[16];
     wsprintfA(num, "%u", px);
