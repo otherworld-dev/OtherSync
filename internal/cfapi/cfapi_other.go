@@ -156,3 +156,8 @@ func SweepDirsInSync(string, time.Duration) int { return 0 }
 
 // SweepSettlePins settles nothing off Windows (no cloud placeholders).
 func SweepSettlePins(string, time.Duration) int { return 0 }
+
+// PlaceholderIdentity has no placeholders to read outside Windows.
+func PlaceholderIdentity(string) ([]byte, error) {
+	return nil, errors.New("on-demand files are Windows-only")
+}

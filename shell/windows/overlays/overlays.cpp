@@ -190,10 +190,12 @@ private:
 // whole sync-root registration (GetCurrentSyncRoots stopped listing it - no
 // Status column, no cloud glyphs at all; measured on the test VM, v0.1.0.230/1).
 //
-// Nimbo has no custom states, thumbnails, properties, or banners - the native
-// cloud glyphs are the UI - so these classes activate successfully and then
-// decline every interface beyond IUnknown, which Explorer handles as "handler
-// present, nothing to add" and falls back to native rendering cleanly.
+// Nimbo has no extended properties or banners - the native cloud glyphs are
+// the UI - so those classes activate successfully and then decline every
+// interface beyond IUnknown, which Explorer handles as "handler present,
+// nothing to add". The custom-state class is real (propsource.inc.cpp), and so
+// is the thumbnail class (thumbnail.inc.cpp): a null THUMBNAIL handler is not
+// harmless, Explorer then has no thumbnail for any file in the root (#42).
 
 static const CLSID CLSID_NullCustomState = {0x4f8b2c10,0x1a3d,0x4e55,{0x9b,0x21,0x0c,0x7e,0x5a,0x9d,0x01,0x01}};
 static const CLSID CLSID_NullThumbnail   = {0x4f8b2c10,0x1a3d,0x4e55,{0x9b,0x21,0x0c,0x7e,0x5a,0x9d,0x01,0x02}};
@@ -253,6 +255,8 @@ public:
 private:
     LONG m_ref;
 };
+
+#include "thumbnail.inc.cpp"
 
 // --- Class factory ------------------------------------------------------------
 
@@ -323,8 +327,15 @@ extern "C" HRESULT STDMETHODCALLTYPE DllGetClassObject(REFCLSID rclsid, REFIID r
         f->Release();
         return hr;
     }
-    if (rclsid == CLSID_NullThumbnail ||
-        rclsid == CLSID_NullExtProps || rclsid == CLSID_NullBanners) {
+    if (rclsid == CLSID_NullThumbnail) {
+        // The real ThumbnailProviderHandler (thumbnail.inc.cpp, GitHub #42).
+        ThumbFactory* f = new (std::nothrow) ThumbFactory();
+        if (!f) return E_OUTOFMEMORY;
+        HRESULT hr = f->QueryInterface(riid, ppv);
+        f->Release();
+        return hr;
+    }
+    if (rclsid == CLSID_NullExtProps || rclsid == CLSID_NullBanners) {
         NullFactory* f = new (std::nothrow) NullFactory();
         if (!f) return E_OUTOFMEMORY;
         HRESULT hr = f->QueryInterface(riid, ppv);

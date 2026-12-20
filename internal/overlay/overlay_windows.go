@@ -6,10 +6,8 @@
 package overlay
 
 import (
-	"bufio"
 	"context"
 	"net"
-	"strings"
 	"unsafe"
 
 	"github.com/Microsoft/go-winio"
@@ -20,20 +18,14 @@ import (
 // name compiled into the overlay DLL.
 const PipeName = `\\.\pipe\Nimbo-overlay`
 
-// requestPrefix is the line protocol the shell extension uses:
-//
-//	RETRIEVE_FILE_STATUS:<absolute-path>\n   (request)
-//	STATUS:<STATE>:<absolute-path>\n         (reply; STATE = OK|SYNC|WARN|NONE)
-const requestPrefix = "RETRIEVE_FILE_STATUS:"
-
-// Server answers shell-overlay status queries over a named pipe.
+// Server answers shell-extension queries over a named pipe. The protocol
+// itself lives in protocol.go (platform-neutral, so it is tested everywhere).
 type Server struct {
 	ln net.Listener
 }
 
-// Serve starts the pipe server. statusFn maps an absolute path to a state
-// string ("ok"/"sync"/"warn"/"none"). The server runs until ctx is cancelled.
-func Serve(ctx context.Context, statusFn func(string) string) (*Server, error) {
+// Serve starts the pipe server. The server runs until ctx is cancelled.
+func Serve(ctx context.Context, h Handlers) (*Server, error) {
 	ln, err := winio.ListenPipe(PipeName, &winio.PipeConfig{
 		// Grant access to authenticated users so explorer.exe (same user) can
 		// connect regardless of integrity-level quirks.
@@ -47,41 +39,20 @@ func Serve(ctx context.Context, statusFn func(string) string) (*Server, error) {
 		<-ctx.Done()
 		_ = ln.Close()
 	}()
-	go s.accept(statusFn)
+	go s.accept(h)
 	return s, nil
 }
 
-func (s *Server) accept(statusFn func(string) string) {
+func (s *Server) accept(h Handlers) {
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
 			return // listener closed
 		}
-		go handle(conn, statusFn)
-	}
-}
-
-func handle(conn net.Conn, statusFn func(string) string) {
-	defer conn.Close()
-	r := bufio.NewReader(conn)
-	w := bufio.NewWriter(conn)
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			return
-		}
-		line = strings.TrimRight(line, "\r\n")
-		if !strings.HasPrefix(line, requestPrefix) {
-			continue
-		}
-		path := line[len(requestPrefix):]
-		state := strings.ToUpper(statusFn(path))
-		if _, err := w.WriteString("STATUS:" + state + ":" + path + "\n"); err != nil {
-			return
-		}
-		if w.Flush() != nil {
-			return
-		}
+		go func() {
+			defer conn.Close()
+			Handle(conn, h)
+		}()
 	}
 }
 

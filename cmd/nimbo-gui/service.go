@@ -101,6 +101,7 @@ type App struct {
 	authLost        atomic.Bool                           // the server turned our credentials down; cleared once an engine starts
 	started         chan struct{}                         // closed once the Wails main loop runs (see afterStart); nil = assume running
 	overlayServe    sync.Once                             // the status pipe is process-global; serve it once
+	thumbs          thumbFetcher                          // server previews for online-only files (thumbnail.go)
 	appsCacheMu     sync.Mutex
 	appsCache       []transport.App // last-fetched navigation apps (flyout refreshes keep it warm)
 	appsCacheAt     time.Time
@@ -371,11 +372,14 @@ func (a *App) start(ctx context.Context) {
 	// stale pairs, stale answers (2026-08-21). The closure reads the CURRENT
 	// engine at query time instead.
 	a.overlayServe.Do(func() {
-		if _, err := overlay.Serve(a.ctx, func(p string) string {
-			if e := a.eng; e != nil {
-				return e.FileStatus(p)
-			}
-			return "none"
+		if _, err := overlay.Serve(a.ctx, overlay.Handlers{
+			Status: func(p string) string {
+				if e := a.eng; e != nil {
+					return e.FileStatus(p)
+				}
+				return "none"
+			},
+			Thumbnail: a.thumbnailFor,
 		}); err != nil {
 			slog.Warn("overlay status server not started", "err", err)
 		}
