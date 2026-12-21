@@ -52,7 +52,7 @@ type Client struct {
 }
 
 // userAgent identifies the client in server logs and session lists.
-const userAgent = "Nimbo"
+const userAgent = "OtherSync"
 
 // Connection-phase timeouts (vars so tests can shorten them). Per-request
 // contexts bound total time where callers set deadlines, but engine
