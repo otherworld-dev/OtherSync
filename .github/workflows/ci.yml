@@ -135,7 +135,7 @@ jobs:
         run: >-
           gomobile bind -target android/arm64 -androidapi 26 -javapkg dev.otherworld
           -ldflags=-extldflags=-Wl,-z,max-page-size=16384
-          -o android/core/nimbo-core.aar ./mobile
+          -o android/core/othersync-core.aar ./mobile
 
       - name: Unit tests and debug builds (both flavours)
         working-directory: android

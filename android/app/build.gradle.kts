@@ -1,7 +1,7 @@
-// Build script for the :app module — the whole Nimbo Android application.
+// Build script for the :app module — the whole OtherSync Android application.
 //
 // Notes that matter:
-//  * The Go sync engine ships as a local `.aar` (`../core/nimbo-core.aar`,
+//  * The Go sync engine ships as a local `.aar` (`../core/othersync-core.aar`,
 //    generated Java package `dev.otherworld.mobile`). It is arm64-only, so the
 //    APK is restricted to `arm64-v8a`; adding another ABI would produce an APK
 //    that installs and then dies on the first JNI call. An x86_64 core is not a
@@ -32,7 +32,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.otherworld.nimbo"
+    namespace = "dev.otherworld.othersync"
     compileSdk = 36
 
     val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -125,7 +125,7 @@ android {
 
 dependencies {
     // The Go sync engine (gomobile bind output). Path is relative to this module.
-    implementation(files("../core/nimbo-core.aar"))
+    implementation(files("../core/othersync-core.aar"))
 
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")

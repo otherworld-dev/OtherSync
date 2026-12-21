@@ -1,9 +1,9 @@
-// Gradle settings for the Nimbo Android app.
+// Gradle settings for the OtherSync Android app.
 //
 // Declares where plugins and dependencies are resolved from and which modules
 // make up the build. `PREFER_SETTINGS` (rather than FAIL_ON_PROJECT_REPOS) is
 // deliberate: the :app module also consumes the Go core as a local file
-// dependency (`../core/nimbo-core.aar`) and we do not want repository-mode
+// dependency (`../core/othersync-core.aar`) and we do not want repository-mode
 // enforcement getting in the way of that.
 
 pluginManagement {
@@ -28,5 +28,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Nimbo"
+rootProject.name = "OtherSync"
 include(":app")

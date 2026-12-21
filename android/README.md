@@ -22,13 +22,13 @@ twice. Instead:
   the gomobile facade. It may use the internals because it lives in the same
   module. Engine improvements automatically improve Android.
 - **This directory** holds the Android app (Kotlin) and consumes the facade as
-  a prebuilt Android library: `core/nimbo-core.aar`, produced by
+  a prebuilt Android library: `core/othersync-core.aar`, produced by
   `scripts/build-core.ps1` from the Go source in this same repo.
 
 ```
 repo root                             android/ (this directory)
   internal/…   sync engine              app/        Kotlin app (Compose UI,
-  mobile/      gomobile facade  ──►     core/       nimbo-core.aar (built,
+  mobile/      gomobile facade  ──►     core/       othersync-core.aar (built,
                (gomobile bind)                      gitignored)
 ```
 
@@ -41,13 +41,13 @@ interfaces — `SecretStore` (Android Keystore-backed password storage) and
 
 ```
 app/        Android application (Kotlin, Jetpack Compose)
-  core/       the JNI bridge: NimboCore, Keystore-backed SecretStore, engine
+  core/       the JNI bridge: OtherSyncCore, Keystore-backed SecretStore, engine
               Listener, JSON models for the facade's payloads
   service/    dataSync foreground service, WorkManager periodic sync, notifications
   platform/   permissions (All-files access, notifications, battery) + local
               filesystem browsing
   ui/         Compose screens, one UiState, a Route enum instead of a nav library
-core/       drop point for nimbo-core.aar + sources jar (gitignored)
+core/       drop point for othersync-core.aar + sources jar (gitignored)
 docs/       DESIGN.md — platform design: storage, background sync, web-app launcher
 scripts/    build-core.ps1 — builds the .aar from the repo's mobile/ facade
 ```
@@ -59,7 +59,7 @@ and an Android SDK with an NDK under `%ANDROID_HOME%\ndk\`. The Go engine is
 in this same repo, so no other checkout is needed.
 
 ```powershell
-scripts/build-core.ps1        # -> core/nimbo-core.aar
+scripts/build-core.ps1        # -> core/othersync-core.aar
 ```
 
 ## Building the app
@@ -116,7 +116,7 @@ Still open, roughly in milestone order:
 Known engine issue: the core persists settings by writing a fixed
 `<file>.tmp` and renaming it, so two concurrent saves can lose the rename with
 `ENOENT` — observed on device as `SetBaseDir` failing right after `Start`. The
-app retries and verifies as a workaround (`NimboCore.setBaseDirWithRetry`); the
+app retries and verifies as a workaround (`OtherSyncCore.setBaseDirWithRetry`); the
 real fix is a unique temp name in `internal/config`, which also affects desktop.
 
 ## License

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Direct (non-Play) build only: the checkout success page's "Add to Nimbo"
+    Direct (non-Play) build only: the checkout success page's "Add to OtherSync"
     button opens nimbo-supporter://add?key=… and lands here. The key is
     checked against Otherworld Web Services (OWS) before anything unlocks,
     so a forged link can do nothing. Merged into MainActivity's declaration

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Nimbo for Android — application manifest.
+    OtherSync for Android — application manifest.
 
     Shape of the app: one launcher Activity (Compose UI) plus one foreground
     "dataSync" Service that owns the running Go sync engine, and a boot
@@ -59,7 +59,7 @@
     </queries>
 
     <application
-        android:name=".NimboApp"
+        android:name=".OtherSyncApp"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -68,7 +68,7 @@
         android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Nimbo"
+        android:theme="@style/Theme.OtherSync"
         android:usesCleartextTraffic="false">
 
         <activity
@@ -76,7 +76,7 @@
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTask"
-            android:theme="@style/Theme.Nimbo"
+            android:theme="@style/Theme.OtherSync"
             android:windowSoftInputMode="adjustResize">
         </activity>
 
@@ -87,9 +87,15 @@
             icon. Moving the launcher off MainActivity costs one-time loss of a
             pinned shortcut on some launchers; done before the first public
             Android release so nobody pays it.
+
+            The alias names are written out in full and keep the old
+            dev.otherworld.nimbo prefix: the code moved to
+            dev.otherworld.othersync, but a launcher alias is matched by its
+            name, so renaming one would reset the chosen icon and break
+            pinned shortcuts. Cosmetics.kt uses the same names.
         -->
         <activity-alias
-            android:name=".LauncherDefault"
+            android:name="dev.otherworld.nimbo.LauncherDefault"
             android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
@@ -103,7 +109,7 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherForest"
+            android:name="dev.otherworld.nimbo.LauncherForest"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_forest"
@@ -117,7 +123,7 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherEmber"
+            android:name="dev.otherworld.nimbo.LauncherEmber"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_ember"
@@ -131,7 +137,7 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherSlate"
+            android:name="dev.otherworld.nimbo.LauncherSlate"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_slate"
