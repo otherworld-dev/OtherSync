@@ -23,11 +23,11 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/psquote"
-	"github.com/otherworld/nimbo/internal/transfer"
-	"github.com/otherworld/nimbo/internal/transport"
-	"github.com/otherworld/nimbo/internal/winname"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/psquote"
+	"github.com/otherworld-dev/othersync/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/winname"
 )
 
 // cfapi seams — package-level function vars so tests can substitute an

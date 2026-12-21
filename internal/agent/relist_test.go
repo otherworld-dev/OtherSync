@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 type toastLog struct {

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // TestClassifyConflict_DeleteVsEdit covers the asymmetric cases, which don't

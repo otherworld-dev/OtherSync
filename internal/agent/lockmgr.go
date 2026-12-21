@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/officelock"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/officelock"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // locker is the slice of transport.Client the lock manager needs. An interface

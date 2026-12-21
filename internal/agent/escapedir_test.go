@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // A clone lists the server itself rather than through engine.RemoteScan, and

@@ -15,7 +15,7 @@ now — handled by no-op stubs so everything still builds and runs.
 | Account secrets (keychain) | ✅ | `zalando/go-keyring` → D-Bus **Secret Service** (gnome-keyring / KWallet). Needs a running secret service. |
 | Desktop notifications | ✅ | `beeep` → `notify-send`. |
 | Autostart at login | ✅ | `~/.config/autostart/nimbo.desktop` (`autostart_linux.go`). |
-| CLI (`nimbo`) | ✅ | Login, sync, watch, ls/get/put/rm, repair, share, ignore, … |
+| CLI (`othersync`) | ✅ | Login, sync, watch, ls/get/put/rm, repair, share, ignore, … |
 | GUI (`nimbo-gui`) | 🟡 | Builds with Wails v3 + GTK4/WebKitGTK 6.0 (checked on Debian 13). Does not run yet, WebKit crashes as the windows load (see below). |
 | On-demand / virtual files | ❌ | Windows Cloud Files API only. Linux would need a FUSE/`kio`/`gvfs` approach (future). |
 | Explorer overlays + context menu | ❌ | Windows shell extensions. Linux: Nautilus/Dolphin extensions (future). |
@@ -26,9 +26,9 @@ now — handled by no-op stubs so everything still builds and runs.
 Trivial — pure Go, no dependencies:
 
 ```bash
-CGO_ENABLED=0 go build -o bin/nimbo ./cmd/nimbo
-./bin/nimbo login https://your.nextcloud
-./bin/nimbo sync ~/Nextcloud
+CGO_ENABLED=0 go build -o bin/othersync ./cmd/othersync
+./bin/othersync login https://your.nextcloud
+./bin/othersync sync ~/Nextcloud
 ```
 
 ## Building the GUI
@@ -72,7 +72,7 @@ problem, but it has not been tried with a bare Wails app yet.
 
 ## Known Linux work items
 
-- **App icon:** the GUI embeds `assets/nimbo.ico` (Windows). Add a PNG and an
+- **App icon:** the GUI embeds `assets/othersync.ico` (Windows). Add a PNG and an
   `.desktop` for proper launcher/window-icon integration.
 - **Relaunch:** `relaunchSelf` is a no-op off Windows (`restart_other.go`); a
   Linux re-exec would be needed for an in-app "restart" (only used by update

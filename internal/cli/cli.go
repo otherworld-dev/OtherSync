@@ -1,4 +1,4 @@
-// Package cli implements the nimbo command-line interface: argument
+// Package cli implements the othersync command-line interface: argument
 // dispatch and the individual subcommands. Keeping it out of package main makes
 // the commands testable.
 package cli
@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/account"
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/account"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // Run dispatches a command line (os.Args[1:]).
@@ -65,28 +65,28 @@ func Run(ctx context.Context, args []string) error {
 }
 
 func usage() {
-	fmt.Print(`nimbo — Nextcloud client (dev CLI)
+	fmt.Print(`othersync — Nextcloud client (dev CLI)
 
 Usage:
-  nimbo login <server-url>     Authenticate via browser (Login Flow v2)
-  nimbo accounts               List configured accounts
-  nimbo logout [account-id]    Remove an account and its stored secret
-  nimbo caps                   Show server capabilities (incl. notify_push)
-  nimbo plan <local> [remote]  Dry-run: show what a sync would do
-  nimbo sync <local> [remote]  Sync a local folder with a remote folder
-  nimbo watch <local> [remote] Continuously sync + live notifications (Ctrl-C to stop)
-  nimbo notifications          List current Nextcloud notifications
-  nimbo pair add <local> [remote]   Configure a sync pair (used by the tray app)
-  nimbo pair list / rm <index>      Manage configured sync pairs
-  nimbo pair exclude <i> add <glob> Per-folder selective sync (exclude paths)
-  nimbo ignore add/list/rm <glob>   Global ignore patterns
-  nimbo limit up/down <kbps>        Bandwidth limits (KiB/s; 'none' to clear)
-  nimbo share link <remote> [pass]  Create a public link (also: user/list/rm)
-  nimbo ls [remote-path]       List a remote directory
-  nimbo get <remote> [local]   Download a file
-  nimbo put <local> <remote>   Upload a file
-  nimbo rm <remote-path>       Delete a remote file or directory
-  nimbo repair <local> [remote] [--apply] [--overwrite]
+  othersync login <server-url>     Authenticate via browser (Login Flow v2)
+  othersync accounts               List configured accounts
+  othersync logout [account-id]    Remove an account and its stored secret
+  othersync caps                   Show server capabilities (incl. notify_push)
+  othersync plan <local> [remote]  Dry-run: show what a sync would do
+  othersync sync <local> [remote]  Sync a local folder with a remote folder
+  othersync watch <local> [remote] Continuously sync + live notifications (Ctrl-C to stop)
+  othersync notifications          List current Nextcloud notifications
+  othersync pair add <local> [remote]   Configure a sync pair (used by the tray app)
+  othersync pair list / rm <index>      Manage configured sync pairs
+  othersync pair exclude <i> add <glob> Per-folder selective sync (exclude paths)
+  othersync ignore add/list/rm <glob>   Global ignore patterns
+  othersync limit up/down <kbps>        Bandwidth limits (KiB/s; 'none' to clear)
+  othersync share link <remote> [pass]  Create a public link (also: user/list/rm)
+  othersync ls [remote-path]       List a remote directory
+  othersync get <remote> [local]   Download a file
+  othersync put <local> <remote>   Upload a file
+  othersync rm <remote-path>       Delete a remote file or directory
+  othersync repair <local> [remote] [--apply] [--overwrite]
                                Verify the server against an authoritative LOCAL
                                copy (read-only by default). --apply uploads only
                                what's MISSING + creates missing folders;
@@ -130,7 +130,7 @@ func clientForDefault() (*transport.Client, account.Account, error) {
 	}
 	acc, ok := st.Default()
 	if !ok {
-		return nil, account.Account{}, fmt.Errorf("no account configured — run: nimbo login <server-url>")
+		return nil, account.Account{}, fmt.Errorf("no account configured — run: othersync login <server-url>")
 	}
 	secret, err := account.LoadSecret(acc.ID)
 	if err != nil {

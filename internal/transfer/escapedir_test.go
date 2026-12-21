@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/state"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/state"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // The executor never escapes a directory: escaping renames a basename only,

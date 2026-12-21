@@ -8,8 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/otherworld/nimbo/internal/transport"
-	"github.com/otherworld/nimbo/internal/winname"
+	"github.com/otherworld-dev/othersync/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/winname"
 )
 
 // scanWorkers bounds how many directory PROPFINDs run concurrently during a

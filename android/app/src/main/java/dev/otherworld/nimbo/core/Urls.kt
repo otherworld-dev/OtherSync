@@ -4,7 +4,7 @@
  * The OCS navigation endpoint returns each app's href (and icon) relative to the
  * server root, e.g. "/index.php/apps/files/". Those have to be joined to the
  * account's server URL before anything can open them; the desktop client does the
- * same in its own consumer layer (cmd/nimbo-gui/service.go absURL) rather than in
+ * same in its own consumer layer (cmd/othersync-gui/service.go absURL) rather than in
  * the transport, so the raw API value stays raw.
  */
 package dev.otherworld.nimbo.core

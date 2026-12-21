@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // --- test fakes -------------------------------------------------------------

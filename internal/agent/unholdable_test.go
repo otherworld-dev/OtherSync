@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 func unholdEngine(t *testing.T, server string) *Engine {

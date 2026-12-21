@@ -12,7 +12,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-GEN_DIRS=(cmd/nimbo-gui/frontend/bindings cmd/nimbo-gui/frontend/dist)
+GEN_DIRS=(cmd/othersync-gui/frontend/bindings cmd/othersync-gui/frontend/dist)
 
 want="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
 if ! command -v wails3 >/dev/null 2>&1; then
@@ -29,14 +29,14 @@ if [ "$have" != "$want" ]; then
 fi
 
 echo "==> Regenerating bindings"
-wails3 generate bindings -clean -d cmd/nimbo-gui/frontend/bindings ./cmd/nimbo-gui
+wails3 generate bindings -clean -d cmd/othersync-gui/frontend/bindings ./cmd/othersync-gui
 
 echo "==> Building the frontend"
 # npm ci in CI for a clean install from the lockfile. Locally npm install:
 # npm ci deletes node_modules first, which fails on Windows while an editor's
 # language server has one of its native modules loaded.
 if [ -n "${CI:-}" ]; then install=ci; else install=install; fi
-( cd cmd/nimbo-gui/frontend && npm "$install" && npm run build )
+( cd cmd/othersync-gui/frontend && npm "$install" && npm run build )
 
 if [ -n "$(git status --porcelain -- "${GEN_DIRS[@]}")" ]; then
   echo

@@ -4,14 +4,14 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 // cmdIgnore manages the global ignore patterns applied to every sync pair.
 //
-//	nimbo ignore list
-//	nimbo ignore add <glob>
-//	nimbo ignore rm <glob>
+//	othersync ignore list
+//	othersync ignore add <glob>
+//	othersync ignore rm <glob>
 func cmdIgnore(_ context.Context, args []string) error {
 	d, err := dirs()
 	if err != nil {
@@ -21,7 +21,7 @@ func cmdIgnore(_ context.Context, args []string) error {
 		return ignoreList(d)
 	}
 	if len(args) != 2 {
-		return fmt.Errorf("usage: nimbo ignore <list|add|rm> [glob]")
+		return fmt.Errorf("usage: othersync ignore <list|add|rm> [glob]")
 	}
 	switch args[0] {
 	case "add":

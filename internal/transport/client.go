@@ -19,7 +19,7 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/otherworld/nimbo/internal/pace"
+	"github.com/otherworld-dev/othersync/internal/pace"
 )
 
 // Client is an authenticated connection to a single Nextcloud server. It is

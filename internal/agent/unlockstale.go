@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // StaleLockAge is how old another person's lock has to be before the file's

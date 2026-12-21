@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 type fakeLocker struct {

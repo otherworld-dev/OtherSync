@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // sd/sf build entries inside a received share: every node of the share carries

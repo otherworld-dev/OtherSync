@@ -10,7 +10,7 @@
 package shellmenu
 
 import (
-	"github.com/otherworld/nimbo/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brand"
 	"golang.org/x/sys/windows/registry"
 )
 

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/account"
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/account"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 // noopListener satisfies Listener for tests that never expect callbacks.

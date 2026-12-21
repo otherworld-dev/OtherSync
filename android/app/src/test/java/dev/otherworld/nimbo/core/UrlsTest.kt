@@ -7,7 +7,7 @@ package dev.otherworld.nimbo.core
  * open, so every app tile did nothing.
  *
  * The desktop client has always resolved these against the account's server URL
- * (cmd/nimbo-gui/service.go absURL); these tests pin the same behaviour here,
+ * (cmd/othersync-gui/service.go absURL); these tests pin the same behaviour here,
  * including the no-op cases so an already-absolute href is never mangled.
  */
 

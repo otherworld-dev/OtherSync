@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // TestBlockedMergeVsReplace locks in the fix for the emptied "Can't sync" menu: a

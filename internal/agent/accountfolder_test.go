@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 // Each engine serves one account, so its folder must be that account's alone

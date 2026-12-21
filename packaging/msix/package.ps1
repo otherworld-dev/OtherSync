@@ -176,7 +176,7 @@ if ($Store -or $StoreChannel) {
 # shows for the tray icon in the taskbar settings (GitHub #9), and this build's
 # version. Stamp it into versioninfo.rc, rebuild the resource object go build
 # links, and put both committed files back afterwards whatever happens.
-$guiDir = Join-Path $repo "cmd\nimbo-gui"
+$guiDir = Join-Path $repo "cmd\othersync-gui"
 $verRc  = Join-Path $guiDir "versioninfo.rc"
 $syso   = Join-Path $guiDir "rsrc_windows_amd64.syso"
 $keepRc = [System.IO.File]::ReadAllBytes($verRc)
@@ -200,7 +200,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "windres failed" }
     } finally { Pop-Location }
 
-    & go build -ldflags $ldflags -o (Join-Path $stage "nimbo-gui.exe") ./cmd/nimbo-gui
+    & go build -ldflags $ldflags -o (Join-Path $stage "nimbo-gui.exe") ./cmd/othersync-gui
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 } finally {
     [System.IO.File]::WriteAllBytes($verRc, $keepRc)

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 var adoptT0 = time.Unix(1700000000, 0)

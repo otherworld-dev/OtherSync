@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/pace"
+	"github.com/otherworld-dev/othersync/internal/pace"
 )
 
 // Every client gets its own default listing pacer (one per account).

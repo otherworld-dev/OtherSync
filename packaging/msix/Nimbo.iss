@@ -64,7 +64,7 @@ OutputDir=.
 OutputBaseFilename=Nimbo-Setup-{#AppVer}
 Compression=lzma2
 SolidCompression=yes
-SetupIconFile=..\..\cmd\nimbo-gui\assets\nimbo.ico
+SetupIconFile=..\..\cmd\othersync-gui\assets\othersync.ico
 AppMutex=Nimbo
 
 [Files]
@@ -166,7 +166,7 @@ end;
 //
 // The folder was Program Files\Nimbo\Shell before the OtherSync rename (#1005).
 // It is retired once the badges are registered from the new one; the in-app
-// "Enable badges" step (cmd/nimbo-gui/badges_windows.go) does the same.
+// "Enable badges" step (cmd/othersync-gui/badges_windows.go) does the same.
 
 // BadgesRegisteredUnder reports whether all four badge classes now load their
 // DLL from somewhere under Dir.

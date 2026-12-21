@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // applyMove performs a rename on one side and rebaselines the path. MoveLocal is

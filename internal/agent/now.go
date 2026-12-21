@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // Live snapshots for the flyout's "what is Nimbo doing right now" line: the

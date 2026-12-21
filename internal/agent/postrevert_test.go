@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // stubGoneServerChanged sets up what the test VM showed on 2026-09-14: a file

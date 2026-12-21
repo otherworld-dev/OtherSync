@@ -4,7 +4,7 @@
 // OtherSync family mark (mark.go); any other accent draws the white-label
 // nimbus in a palette derived from that accent. Run:
 //
-//	go run .                # writes ../../../cmd/nimbo-gui/assets/nimbo.ico
+//	go run .                # writes ../../../cmd/othersync-gui/assets/othersync.ico
 //	go run . logos <dir>    # MSIX PNG logo set into <dir>
 //	go run . [-accent #hex] [-name ic_launcher_x | -variant v] android [dir]
 //	                        # Android adaptive-icon layers; defaults to
@@ -40,8 +40,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/brandmark"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brandmark"
 )
 
 // The white-label nimbus palette: a GOLDEN nimbus cloud (think Dragon Ball's
@@ -106,11 +106,11 @@ func main() {
 		writeAndroid(res, *name)
 		return
 	}
-	out := filepath.Join("..", "..", "..", "cmd", "nimbo-gui", "assets")
+	out := filepath.Join("..", "..", "..", "cmd", "othersync-gui", "assets")
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		panic(err)
 	}
-	writeICO(filepath.Join(out, "nimbo.ico"), icoSizes)
+	writeICO(filepath.Join(out, "othersync.ico"), icoSizes)
 }
 
 // icoSizes are the frames of the app .ico. 20 and 40 serve 125% and 250%

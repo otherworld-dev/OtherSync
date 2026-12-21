@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 // The dev-ignore migration must add the patterns once, and never re-impose one

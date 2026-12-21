@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 // fakePlaceholders marks rel paths as placeholders (hydrated unless in dehydrated).

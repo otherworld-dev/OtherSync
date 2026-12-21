@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/activity"
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/activity"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // restartEngine stands in for the app being closed and started again: a new

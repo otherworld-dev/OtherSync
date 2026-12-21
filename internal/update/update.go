@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brand"
 )
 
 // apiBase / FeedURL come from the brand config so a white-label build checks

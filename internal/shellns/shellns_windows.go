@@ -13,7 +13,7 @@
 // install — the Settings toggle looked like it worked because it was reading
 // back its own virtual write, while the navigation pane kept whatever an old
 // unpackaged build had left in the real HKCU. It is the same trap the tray-icon
-// migration documents in applyUpdate (cmd/nimbo-gui/restart_windows.go).
+// migration documents in applyUpdate (cmd/othersync-gui/restart_windows.go).
 //
 // Packaged builds therefore apply the change from a one-shot SCHEDULED TASK: the
 // Task Scheduler service runs it outside our container, so its writes land in
@@ -48,8 +48,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/psquote"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/psquote"
 )
 
 // ownGUIDPrefix is shared by NavGUID and every EntryGUID, so the app's own

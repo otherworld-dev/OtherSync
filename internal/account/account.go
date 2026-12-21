@@ -28,7 +28,7 @@ type Account struct {
 	Local *LocalRoute `json:"local,omitempty"`
 	// Label is the name the user chose for this account's Explorer sidebar
 	// entry. "" = the automatic one ("OtherSync - <login>"); see sidebarLabel in
-	// cmd/nimbo-gui.
+	// cmd/othersync-gui.
 	Label string `json:"label,omitempty"`
 	// HideSidebar keeps this account out of the Explorer sidebar while the
 	// other accounts are shown there.

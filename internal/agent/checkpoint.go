@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/state"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/state"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // cpFormat versions the scan_checkpoint children blob. Rows with an unknown

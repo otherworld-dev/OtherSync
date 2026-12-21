@@ -3,7 +3,7 @@ package state
 import (
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // A pair's named values go with the pair: kept apart from other pairs',

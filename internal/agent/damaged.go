@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"path"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // A server copy whose bytes do not match the checksum stored with it is

@@ -21,7 +21,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 // seededPair builds a synced pair with n files whose baseline is settled, so

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/activity"
+	"github.com/otherworld-dev/othersync/internal/activity"
 )
 
 // A file held for a program was recorded like a failed upload: a red "failed"

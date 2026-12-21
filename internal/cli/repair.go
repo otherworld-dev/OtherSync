@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // cmdRepair verifies (and optionally restores) a remote folder against an
@@ -22,9 +22,9 @@ import (
 // Default is a read-only report (dry run). Use --apply to upload missing files,
 // and --overwrite to also re-upload files whose size differs (local wins).
 //
-//	nimbo repair <local> [remote]              # verify only (no changes)
-//	nimbo repair <local> [remote] --apply      # + upload missing files/dirs
-//	nimbo repair <local> [remote] --apply --overwrite  # + fix size mismatches
+//	othersync repair <local> [remote]              # verify only (no changes)
+//	othersync repair <local> [remote] --apply      # + upload missing files/dirs
+//	othersync repair <local> [remote] --apply --overwrite  # + fix size mismatches
 func cmdRepair(ctx context.Context, args []string) error {
 	var apply, overwrite bool
 	var pos []string
@@ -35,7 +35,7 @@ func cmdRepair(ctx context.Context, args []string) error {
 		case "--overwrite":
 			overwrite = true
 		case "-h", "--help":
-			fmt.Println("usage: nimbo repair <local> [remote] [--apply] [--overwrite]")
+			fmt.Println("usage: othersync repair <local> [remote] [--apply] [--overwrite]")
 			return nil
 		default:
 			if strings.HasPrefix(a, "-") {
@@ -45,7 +45,7 @@ func cmdRepair(ctx context.Context, args []string) error {
 		}
 	}
 	if len(pos) < 1 {
-		return fmt.Errorf("usage: nimbo repair <local> [remote] [--apply] [--overwrite]")
+		return fmt.Errorf("usage: othersync repair <local> [remote] [--apply] [--overwrite]")
 	}
 	local := pos[0]
 	remoteRoot := ""
