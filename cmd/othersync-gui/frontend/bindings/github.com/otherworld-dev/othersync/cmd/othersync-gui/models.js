@@ -1003,7 +1003,7 @@ export class DiagnosticsDTO {
         }
         if (!("fileLocking" in $$source)) {
             /**
-             * FileLocking: whether Nimbo takes locks of its own (off by default).
+             * FileLocking: whether OtherSync takes locks of its own (off by default).
              * @member
              * @type {boolean}
              */
@@ -1011,7 +1011,7 @@ export class DiagnosticsDTO {
         }
         if (!("fileLockout" in $$source)) {
             /**
-             * FileLockout: whether Nimbo also holds other people's locked files open
+             * FileLockout: whether OtherSync also holds other people's locked files open
              * locally, so the editor here refuses them (off by default).
              * @member
              * @type {boolean}

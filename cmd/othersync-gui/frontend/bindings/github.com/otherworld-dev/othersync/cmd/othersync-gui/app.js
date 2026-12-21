@@ -92,7 +92,7 @@ export function AppDockSide() {
 }
 
 /**
- * ApplyUpdate installs the latest release and relaunches. Nimbo closes partway
+ * ApplyUpdate installs the latest release and relaunches. OtherSync closes partway
  * through (the package can't update while running). Returns "" once the update
  * helper has started, or an error message.
  * 
@@ -221,7 +221,7 @@ export function BrowseRemote(acct, path) {
 }
 
 /**
- * CanApplyUpdate reports whether Nimbo can update itself in place (a packaged
+ * CanApplyUpdate reports whether OtherSync can update itself in place (a packaged
  * install on Windows). The frontend offers "Update now" only when true; loose
  * dev builds fall back to opening the release page.
  * @returns {$CancellablePromise<boolean>}
@@ -1373,13 +1373,13 @@ export function SetShowSearch(on) {
 }
 
 /**
- * SetSidebar shows or hides the Nimbo entry in the Explorer navigation pane.
+ * SetSidebar shows or hides the OtherSync entry in the Explorer navigation pane.
  * 
  * Which entry depends on the folder. A cloud sync root (on-demand mode, or a
  * live folder with a status root) is given a node by Windows itself when the
  * root is registered, and that node is what the user sees: the choice is
  * applied to it through its pinned-to-tree flag, and any delegate-folder entry
- * of ours is dropped so there is never a second, identical-looking Nimbo beside
+ * of ours is dropped so there is never a second, identical-looking OtherSync beside
  * it (#574). Otherwise the entry is our own delegate folder, pointing at the
  * default sync location, added or removed as asked.
  * 
@@ -1494,7 +1494,7 @@ export function ShowSearch() {
 }
 
 /**
- * SidebarEnabled reports whether the Nimbo entry is in the Explorer navigation
+ * SidebarEnabled reports whether the OtherSync entry is in the Explorer navigation
  * pane.
  * 
  * Answered from our own recorded choice, not the registry: a packaged build
