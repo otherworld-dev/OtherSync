@@ -79,9 +79,9 @@ func (a *App) MoveSyncFolder(acct, oldLocal, newLocal string) string {
 // cross-volume move). File mtimes are preserved so the moved files don't read as
 // edits against the sync baseline. Returns "" on success, else an error message.
 func relocateFolder(src, dst string) string {
-	// Refuse a destination that already has files. Nimbo must do the move itself
+	// Refuse a destination that already has files. OtherSync must do the move itself
 	// (with the watcher stopped) — letting the user pre-move the folder in Explorer
-	// while Nimbo is watching is exactly what propagates deletions to the server.
+	// while OtherSync is watching is exactly what propagates deletions to the server.
 	if di, err := os.Stat(dst); err == nil && di.IsDir() && !folderEmpty(dst) {
 		return "That folder already has files in it. Pick a new or empty location and " + brand.Current.Name + " will move your synced files there.\n\nDon't move the folder yourself in Explorer while " + brand.Current.Name + " is running — that's what can delete files on the server."
 	}

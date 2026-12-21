@@ -21,7 +21,7 @@ type Account struct {
 	// it differs from LoginName for someone who signs in with an email
 	// address or an LDAP login (GitHub #41). Use DAVUser, not this.
 	UserID string `json:"-"`
-	// Local is the optional local network route: an address Nimbo dials
+	// Local is the optional local network route: an address OtherSync dials
 	// instead of ServerURL's host while it is reachable and proves to be the
 	// same server. nil = off. Only ever set on https:// accounts. Spec:
 	// the local-network-route design (2026-09-13).

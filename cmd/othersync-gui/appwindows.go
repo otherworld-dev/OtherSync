@@ -93,7 +93,7 @@ s.textContent='#header{display:none!important}body,:root{--header-height:0px!imp
 }catch(e){}})();`
 
 // externalLinkJS builds the script that keeps other people's websites out of
-// Nimbo. Nextcloud apps link outwards with target="_blank" (the Bookmarks app
+// OtherSync. Nextcloud apps link outwards with target="_blank" (the Bookmarks app
 // is all such links); WebView2 answers that with NewWindowRequested, and Wails
 // v3 never subscribes to it, so the webview falls back to its own default and
 // opens the site in a bare popup owned by us — no address bar, none of the

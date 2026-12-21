@@ -945,7 +945,7 @@ func (a *App) CheckForUpdate() UpdateDTO {
 }
 
 // updateCheckLoop periodically checks for a newer release and toasts when one is
-// found. Nimbo is a long-running tray app, so the App Installer feed's OnLaunch
+// found. OtherSync is a long-running tray app, so the App Installer feed's OnLaunch
 // check rarely fires for it; this keeps users aware. It only notifies — the user
 // applies it from Settings ("Update now") — and only runs on packaged installs.
 // It notifies once per version per session to avoid nagging.
@@ -992,12 +992,12 @@ func (a *App) checkForUpdateToast() {
 	}
 }
 
-// CanApplyUpdate reports whether Nimbo can update itself in place (a packaged
+// CanApplyUpdate reports whether OtherSync can update itself in place (a packaged
 // install on Windows). The frontend offers "Update now" only when true; loose
 // dev builds fall back to opening the release page.
 func (a *App) CanApplyUpdate() bool { return canApplyUpdate() }
 
-// ApplyUpdate installs the latest release and relaunches. Nimbo closes partway
+// ApplyUpdate installs the latest release and relaunches. OtherSync closes partway
 // through (the package can't update while running). Returns "" once the update
 // helper has started, or an error message.
 //
@@ -1164,7 +1164,7 @@ func (a *App) SetSyncMode(mode string) string {
 		}
 		return ""
 	case "lock-release-all":
-		// The escape hatch for locks Nimbo holds. It rides here rather than
+		// The escape hatch for locks OtherSync holds. It rides here rather than
 		// becoming an App method for the same bindings reason as the adopt
 		// sub-modes, and this method returns a string so a failure can reach the
 		// user instead of vanishing.
@@ -3167,8 +3167,8 @@ func resolveServerHref(serverURL, href string) string {
 // colleagues' files held by the lockout, before the process exits (Deck #722).
 // The tray Quit, an in-app update and Windows ending the session all return
 // from app.Run without stopping the engines, and a default Nextcloud never
-// expires a lock, so without this a document open when Nimbo went away stayed
-// locked for everyone until Nimbo next started. Accounts go in parallel under
+// expires a lock, so without this a document open when OtherSync went away stayed
+// locked for everyone until OtherSync next started. Accounts go in parallel under
 // one deadline: Windows allows little time at the end of a session, and
 // anything left over is still recorded for the startup sweep.
 func (a *App) releaseLocksOnExit(timeout time.Duration) {
@@ -3660,9 +3660,9 @@ type DiagnosticsDTO struct {
 	LockingAvailable bool `json:"lockingAvailable"`
 	// ObservedLocks: files other users currently have open, across every account.
 	ObservedLocks []LockDTO `json:"observedLocks"`
-	// FileLocking: whether Nimbo takes locks of its own (off by default).
+	// FileLocking: whether OtherSync takes locks of its own (off by default).
 	FileLocking bool `json:"fileLocking"`
-	// FileLockout: whether Nimbo also holds other people's locked files open
+	// FileLockout: whether OtherSync also holds other people's locked files open
 	// locally, so the editor here refuses them (off by default).
 	FileLockout bool `json:"fileLockout"`
 	// BadgesRegistered: the current generation of Explorer corner badges is
@@ -3678,7 +3678,7 @@ type DiagnosticsDTO struct {
 	LocalAddress string `json:"localAddress"` // configured dial target, "" = none
 }
 
-// releaseAllLocks drops every lock Nimbo holds, across the shown account and
+// releaseAllLocks drops every lock OtherSync holds, across the shown account and
 // every background one. Returns "" on success or a message for the UI.
 //
 // Worth having a button for: the server never expires a lock, and no other user
@@ -4761,7 +4761,7 @@ func errString(err error) string {
 // SidebarSupported reports whether the Explorer sidebar entry is available.
 func (a *App) SidebarSupported() bool { return shellns.Supported() }
 
-// SidebarEnabled reports whether the Nimbo entry is in the Explorer navigation
+// SidebarEnabled reports whether the OtherSync entry is in the Explorer navigation
 // pane.
 //
 // Answered from our own recorded choice, not the registry: a packaged build
@@ -4818,13 +4818,13 @@ func rememberSidebar(on bool, target string) {
 	})
 }
 
-// SetSidebar shows or hides the Nimbo entry in the Explorer navigation pane.
+// SetSidebar shows or hides the OtherSync entry in the Explorer navigation pane.
 //
 // Which entry depends on the folder. A cloud sync root (on-demand mode, or a
 // live folder with a status root) is given a node by Windows itself when the
 // root is registered, and that node is what the user sees: the choice is
 // applied to it through its pinned-to-tree flag, and any delegate-folder entry
-// of ours is dropped so there is never a second, identical-looking Nimbo beside
+// of ours is dropped so there is never a second, identical-looking OtherSync beside
 // it (#574). Otherwise the entry is our own delegate folder, pointing at the
 // default sync location, added or removed as asked.
 //
@@ -5803,7 +5803,7 @@ func (a *App) showLogin() {
 		a.raiseLogin()
 		return
 	}
-	// Created on top: opened by a password the server turned down, Nimbo is
+	// Created on top: opened by a password the server turned down, OtherSync is
 	// rarely the foreground app, and Windows then puts a new window behind the
 	// one in use rather than let it take focus (GitHub #20 testing). It drops
 	// back to an ordinary window a moment later, staying in front.
@@ -5870,7 +5870,7 @@ func (a *App) NeedsLogin() bool {
 // an "error: …" string if it couldn't start).
 func (a *App) BeginLogin(server string) string {
 	// A managed deployment can pin the server: ignore whatever was typed and
-	// sign in to the admin-specified one, so staff can't connect Nimbo to a
+	// sign in to the admin-specified one, so staff can't connect OtherSync to a
 	// personal Nextcloud.
 	if p := a.policyNow(); p.LockServer && p.ServerURL != "" {
 		server = p.ServerURL

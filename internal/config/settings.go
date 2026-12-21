@@ -104,7 +104,7 @@ type Settings struct {
 	// locked, so the local editor refuses to edit it and shows its own "locked
 	// by" dialog. OFF by default and gated separately from FileLocking: this is
 	// the intrusive half, and a bug in the release path stops a user editing
-	// their own document until Nimbo restarts.
+	// their own document until OtherSync restarts.
 	FileLockout bool `json:"fileLockout"`
 
 	// BadgesOffered: the one-time "enable folder badges?" toast has been shown

@@ -1,4 +1,4 @@
-// Package transport provides the authenticated HTTP layer Nimbo uses to
+// Package transport provides the authenticated HTTP layer OtherSync uses to
 // talk to a Nextcloud server: a shared client with retry/backoff, plus typed
 // helpers for WebDAV (files), OCS (capabilities/notifications) and related
 // endpoints.
@@ -229,7 +229,7 @@ func (c *Client) DoOnce(req *http.Request) (*http.Response, error) {
 
 // send is the single point every request passes through: it tallies the
 // method and, at debug level, logs each request with its outcome. #599 cost an
-// evening because nothing could say what Nimbo was actually sending — the sync
+// evening because nothing could say what OtherSync was actually sending — the sync
 // log only knows about passes and transfers, not the requests behind them.
 // The path is logged, never the query (share tokens, credentials).
 func (c *Client) send(req *http.Request) (*http.Response, error) {

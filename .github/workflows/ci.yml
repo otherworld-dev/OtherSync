@@ -1,4 +1,4 @@
-# Builds and tests Nimbo on every push to GitHub. Three independent jobs:
+# Builds and tests OtherSync on every push to GitHub. Three independent jobs:
 # windows (the product), linux (core + CLI + GUI build), android (the app).
 name: CI
 

@@ -120,7 +120,7 @@ var (
 	setupDone bool
 )
 
-// NewClient prepares Nimbo to run out of rootDir (the app's private files
+// NewClient prepares OtherSync to run out of rootDir (the app's private files
 // directory, Context.getFilesDir()) with app passwords kept in secrets. The
 // first call configures the process; later calls return a fresh Client bound
 // to that same setup.

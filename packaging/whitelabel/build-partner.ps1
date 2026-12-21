@@ -154,7 +154,7 @@ finally {
     Restore-Stock
     # Don't leave the partner build masquerading as the stock Nimbo.msix in the
     # release staging area, or a later `release.ps1 -SkipBuild` would publish it
-    # as a Nimbo release. The partner copies already live under the profile's dist/.
+    # as an OtherSync release. The partner copies already live under the profile's dist/.
     Remove-Item (Join-Path $msix "Nimbo.msix") -ErrorAction SilentlyContinue
     Remove-Item (Join-Path $msix "$($cfg.identityName).appinstaller") -ErrorAction SilentlyContinue
 }

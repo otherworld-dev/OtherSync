@@ -30,7 +30,7 @@ func seedAccounts(t *testing.T, d config.Dirs, accs ...account.Account) {
 	}
 }
 
-// An install that ran Nimbo is told once; the next launch does nothing. Its
+// An install that ran OtherSync is told once; the next launch does nothing. Its
 // accounts are left as they are: their automatic sidebar names follow the
 // product name, so they say OtherSync now, and a chosen name stays.
 func TestMigrateRenameExistingInstall(t *testing.T) {
@@ -66,7 +66,7 @@ func TestMigrateRenameExistingInstall(t *testing.T) {
 }
 
 // Settings without accounts (signed out, or never signed in) is still an
-// install that ran Nimbo.
+// install that ran OtherSync.
 func TestMigrateRenameSettingsOnly(t *testing.T) {
 	d := renameDirs(t)
 	if err := d.UpdateSettings(func(s *config.Settings) { s.Theme = "dark" }); err != nil {

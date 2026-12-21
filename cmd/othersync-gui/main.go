@@ -1,4 +1,4 @@
-// Command nimbo-gui is the Nimbo desktop app (Wails v3): a tray icon
+// Command nimbo-gui is the OtherSync desktop app (Wails v3): a tray icon
 // with an attached OneDrive-style flyout panel, backed by the shared sync engine.
 package main
 

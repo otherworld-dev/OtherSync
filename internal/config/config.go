@@ -1,4 +1,4 @@
-// Package config resolves the per-OS locations Nimbo uses to store its
+// Package config resolves the per-OS locations OtherSync uses to store its
 // configuration, account metadata, and local sync state. Secrets (app
 // passwords) are never written here; they live in the OS keychain (see the
 // account package).
@@ -106,7 +106,7 @@ func Resolve() (Dirs, error) {
 // migrateLegacyDir renames root/<legacyAppDir> to root/<dir> when the new
 // one doesn't yet exist, so a pre-rename install keeps its data. This applies
 // only to the stock PACKAGED build: the legacy "nextclient" data belonged to
-// stock Nimbo, so a white-label build (a distinct app) must never adopt it —
+// stock OtherSync, so a white-label build (a distinct app) must never adopt it —
 // and neither may a dev/CLI process (dir "nimbo-dev"), which starts fresh.
 func migrateLegacyDir(root, dir string) {
 	newp := filepath.Join(root, dir)

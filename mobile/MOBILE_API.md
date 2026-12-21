@@ -1,4 +1,4 @@
-# Nimbo mobile facade — binding contract
+# OtherSync mobile facade — binding contract
 
 The source of truth for the Kotlin side of the gomobile boundary. The consumer
 lives in this same repo at [`android/`](../android), and builds the `.aar` from

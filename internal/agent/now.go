@@ -10,7 +10,7 @@ import (
 	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
-// Live snapshots for the flyout's "what is Nimbo doing right now" line: the
+// Live snapshots for the flyout's "what is OtherSync doing right now" line: the
 // small transfers in flight, the scan's stage and count, and when the last
 // complete check finished. Large transfers are the lane's (LaneEntries); the
 // snapshot merges both so a reader sees one list.

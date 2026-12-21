@@ -1,4 +1,4 @@
-# Creates a self-signed code-signing certificate for signing the Nimbo MSIX, and
+# Creates a self-signed code-signing certificate for signing the OtherSync MSIX, and
 # trusts it on THIS machine so the package installs without a real CA cert.
 #
 # Run ONCE, ELEVATED (adds the cert to the machine trust stores). The cert

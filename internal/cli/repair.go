@@ -275,7 +275,7 @@ func joinRemote(root, rel string) string {
 	return strings.Trim(strings.Trim(root, "/")+"/"+rel, "/")
 }
 
-// repairSkip filters OS/editor junk and Nimbo temp files from the comparison.
+// repairSkip filters OS/editor junk and OtherSync temp files from the comparison.
 func repairSkip(name string) bool {
 	switch {
 	case name == ".nimbo" || name == ".sync" || name == "$RECYCLE.BIN":

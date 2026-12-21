@@ -2,7 +2,7 @@ package main
 
 import "testing"
 
-// What the "Show Nimbo in the Explorer sidebar" checkbox says when the user
+// What the "Show OtherSync in the Explorer sidebar" checkbox says when the user
 // has never chosen. A cloud sync root's node is put in the navigation pane by
 // Windows itself, so "on" is the truthful default there (issue #7: the box
 // read "off" while the entry was plainly visible). Without a sync root only an

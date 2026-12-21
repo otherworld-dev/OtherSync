@@ -1,6 +1,6 @@
 //go:build windows
 
-// Package shellns adds (and removes) a Nimbo root in the Windows Explorer
+// Package shellns adds (and removes) an OtherSync root in the Windows Explorer
 // navigation pane. It uses the documented "delegate folder" namespace pattern —
 // a CLSID under HKCU that shell32 hosts and points at a target folder — so it
 // needs no COM code and no administrator rights.
@@ -89,7 +89,7 @@ func nameSpaceKey(guid string) string {
 // Supported reports whether the sidebar entry can be configured here.
 func Supported() bool { return true }
 
-// Enabled reports whether the Nimbo sidebar node is registered.
+// Enabled reports whether the OtherSync sidebar node is registered.
 //
 // Only trustworthy on unpackaged builds. Inside the MSIX container this answers
 // from the package's private hive as soon as any build has written there, so a

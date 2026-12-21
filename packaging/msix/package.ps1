@@ -1,4 +1,4 @@
-# Builds the Nimbo MSIX package: compiles the GUI exe (windowsgui subsystem) and
+# Builds the OtherSync MSIX package: compiles the GUI exe (windowsgui subsystem) and
 # the IExplorerCommand DLL, stages them with the manifest + logos, packs with
 # makeappx, and signs if a code-signing cert is available.
 #
@@ -41,7 +41,7 @@ param(
     # Client for Nextcloud" for discoverability, accepting that this breaches the
     # naming rule as written; that title must therefore be passed EXPLICITLY on
     # the command line, so it is a choice every time rather than a default.
-    # Either way the description MUST state plainly that Nimbo is not the
+    # Either way the description MUST state plainly that OtherSync is not the
     # official Nextcloud client and is not affiliated with Nextcloud GmbH — that
     # half of the policy is a hard MUST and costs nothing.
     [string]$StoreDisplayName = "OtherSync",  # the name must be reserved on the app in Partner Center first

@@ -24,11 +24,11 @@ type locker interface {
 	Unlock(ctx context.Context, remotePath string) error
 }
 
-// lockMgr owns every lock Nimbo takes, from acquisition to release.
+// lockMgr owns every lock OtherSync takes, from acquisition to release.
 //
 // It exists because a default Nextcloud NEVER expires a lock and no other user
 // can clear one (UNLOCK by a non-owner is 423). We watched a Nextcloud Text
-// session strand a lock indefinitely on 2026-08-09; if Nimbo does the same to a
+// session strand a lock indefinitely on 2026-08-09; if OtherSync does the same to a
 // colleague's file, nothing will ever fix it. So every lock is written to a
 // registry on disk BEFORE it is taken, refreshed while held, released on close
 // and on shutdown, and swept at the next startup if a run died holding one.
@@ -597,7 +597,7 @@ func (e *Engine) NoteRemoteLocks(mountDir, remoteRoot, listed string, entries []
 // Gated separately from lockingEnabled because it is the intrusive half: taking
 // a lock inconveniences colleagues, but holding a handle stops the person at
 // this keyboard editing a document, and a bug in the release path stops them
-// until Nimbo restarts.
+// until OtherSync restarts.
 func (e *Engine) lockoutEnabled() bool {
 	s, err := e.dirs.LoadSettings()
 	if err != nil {

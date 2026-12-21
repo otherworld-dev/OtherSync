@@ -1,4 +1,4 @@
-# Nimbo on Linux — status & build
+# OtherSync on Linux — status & build
 
 Nimbo's core is cross-platform Go and already compiles cleanly for Linux. The CLI
 is fully usable today; the GUI builds with the Wails v3 native deps. Windows-only
@@ -66,7 +66,7 @@ in WebKit while the app's windows load their pages: the GTK4 build in
 `soup_message_headers_iter_next` (the response headers of the first request),
 the GTK3 build in `webkit_uri_scheme_request_get_http_body` or
 `soup_message_headers_new` as a second window loads (also on a real Ubuntu 22.04
-desktop, not only in a container). Nimbo serves its
+desktop, not only in a container). OtherSync serves its
 frontend with Wails' stock `AssetFileServerFS`, so this looks like a Wails/WebKit
 problem, but it has not been tried with a bare Wails app yet.
 

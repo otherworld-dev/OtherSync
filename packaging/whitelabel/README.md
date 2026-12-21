@@ -84,12 +84,12 @@ user-visible identity value:
 ## Notes
 
 - Changing `Identity Name`/`Publisher` changes the **PackageFamilyName** — a
-  branded build is a distinct app from stock Nimbo (separate installs, separate
+  branded build is a distinct app from stock OtherSync (separate installs, separate
   updates). That's intended.
 - The on-disk config/data dir is branded automatically from `brand.json`'s
   `appId`: stock "Nimbo" → `%AppData%\nimbo` / `%LocalAppData%\nimbo`; a partner
   build → its own slugged folder (e.g. `appId` "AcmeCloud" → `…\acmecloud`), so a
-  partner install never shares state with stock Nimbo. No code change needed. The
+  partner install never shares state with stock OtherSync. No code change needed. The
   CLI executable name (`othersync.exe`) itself is still unbranded (developer-facing).
 - Keep `brand.json` for the stock build committed as the stock brand (OtherSync,
   `appId` "Nimbo", `formerName` "Nimbo"); produce partner

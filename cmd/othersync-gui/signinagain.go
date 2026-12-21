@@ -99,7 +99,7 @@ func (a *App) setSignInFor(id string) {
 
 // raiseLogin brings the sign-in window back and in front of whatever is in
 // use. A topmost round trip puts it above other windows even when Windows
-// won't hand Nimbo the focus.
+// won't hand OtherSync the focus.
 func (a *App) raiseLogin() {
 	w := a.loginWin
 	if w == nil {
@@ -244,7 +244,7 @@ func (a *App) carryOnWith(lost, next account.Account) {
 }
 
 // completeSignIn saves a finished browser sign-in and restarts what it
-// affects. An account Nimbo already has is signing in again (again = true): it
+// affects. An account OtherSync already has is signing in again (again = true): it
 // keeps its folders and settings, so setup is skipped, and it becomes the
 // shown account only if it was the shown one before it lost its sign-in, was
 // picked in the account switcher, or nothing else is running.
@@ -331,7 +331,7 @@ func (a *App) restartShown() {
 	a.start(a.ctx)
 }
 
-// revokeAppPassword deletes an app password a sign-in produced but Nimbo isn't
+// revokeAppPassword deletes an app password a sign-in produced but OtherSync isn't
 // keeping, so it doesn't linger in the user's Devices & sessions list.
 func revokeAppPassword(creds account.Credentials) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

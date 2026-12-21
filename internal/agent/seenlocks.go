@@ -36,7 +36,7 @@ func (e *Engine) saveSeenLocksLocked() {
 	}
 }
 
-// restoreSeenLocks puts back the locks other people held when Nimbo last ran.
+// restoreSeenLocks puts back the locks other people held when OtherSync last ran.
 //
 // Without it the In use list starts empty, and a lock stays invisible until
 // something in its folder changes, because an unchanged folder is never listed
