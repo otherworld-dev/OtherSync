@@ -5,7 +5,7 @@ package vfs
 import (
 	"context"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // Adopting an existing folder is a no-op outside Windows: it exists to integrate

@@ -10,8 +10,8 @@ import (
 
 	"github.com/gen2brain/beeep"
 	"github.com/go-toast/toast"
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // Toast shows a Windows toast with an optional protocol-activation link (clicking

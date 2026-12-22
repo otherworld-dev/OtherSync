@@ -15,7 +15,7 @@ import (
 	"math"
 	"path/filepath"
 
-	"github.com/otherworld/nimbo/internal/brandmark"
+	"github.com/otherworld-dev/othersync/internal/brandmark"
 )
 
 // The sheet's tile gradient.

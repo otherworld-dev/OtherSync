@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // fakeServer serves canned depth-1 PROPFIND responses keyed by directory path,

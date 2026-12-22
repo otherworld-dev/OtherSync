@@ -1,7 +1,7 @@
-// NCOverlays.dll — Windows Explorer icon-overlay handlers for Nimbo.
+// NCOverlays.dll — Windows Explorer icon-overlay handlers for OtherSync.
 //
 // Three IShellIconOverlayIdentifier COM handlers (Synced / Syncing / Warning).
-// Each IsMemberOf() asks the running Nimbo app — over the named pipe
+// Each IsMemberOf() asks the running OtherSync app — over the named pipe
 // \\.\pipe\Nimbo-overlay — for the file's status and claims the file if it
 // matches that handler's state. Built with MinGW (w64devkit), statically linked
 // so it has no runtime dependencies when loaded into explorer.exe.
@@ -190,7 +190,7 @@ private:
 // whole sync-root registration (GetCurrentSyncRoots stopped listing it - no
 // Status column, no cloud glyphs at all; measured on the test VM, v0.1.0.230/1).
 //
-// Nimbo has no extended properties or banners - the native cloud glyphs are
+// OtherSync has no extended properties or banners - the native cloud glyphs are
 // the UI - so those classes activate successfully and then decline every
 // interface beyond IUnknown, which Explorer handles as "handler present,
 // nothing to add". The custom-state class is real (propsource.inc.cpp), and so

@@ -57,9 +57,9 @@ user-visible identity value:
 
 2. **Regenerate the icons.** The app icon and MSIX logos derive automatically
    from `brand.json`'s `accentHex` — no artwork editing. From `shell/windows/appicon`:
-   - `go run .` → `cmd/nimbo-gui/assets/nimbo.ico` (window/exe icon), then
+   - `go run .` → `cmd/othersync-gui/assets/othersync.ico` (window/exe icon), then
      regenerate the resource object so the exe embeds it:
-     `windres app.rc -O coff -o rsrc_windows_amd64.syso` in `cmd/nimbo-gui`.
+     `windres app.rc -O coff -o rsrc_windows_amd64.syso` in `cmd/othersync-gui`.
    - `go run . logos ../../../packaging/msix/Assets` → the Store/tile PNGs.
 
    Preview any accent without touching `brand.json`:
@@ -84,13 +84,13 @@ user-visible identity value:
 ## Notes
 
 - Changing `Identity Name`/`Publisher` changes the **PackageFamilyName** — a
-  branded build is a distinct app from stock Nimbo (separate installs, separate
+  branded build is a distinct app from stock OtherSync (separate installs, separate
   updates). That's intended.
 - The on-disk config/data dir is branded automatically from `brand.json`'s
   `appId`: stock "Nimbo" → `%AppData%\nimbo` / `%LocalAppData%\nimbo`; a partner
   build → its own slugged folder (e.g. `appId` "AcmeCloud" → `…\acmecloud`), so a
-  partner install never shares state with stock Nimbo. No code change needed. The
-  CLI executable name (`nimbo.exe`) itself is still unbranded (developer-facing).
+  partner install never shares state with stock OtherSync. No code change needed. The
+  CLI executable name (`othersync.exe`) itself is still unbranded (developer-facing).
 - Keep `brand.json` for the stock build committed as the stock brand (OtherSync,
   `appId` "Nimbo", `formerName` "Nimbo"); produce partner
   builds on a branch or from an out-of-tree overlay so stock releases are never

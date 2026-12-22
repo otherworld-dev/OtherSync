@@ -21,7 +21,7 @@
     <PublisherDisplayName>Otherworld</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <!-- The Start-menu folder for app-window shortcuts (shortcutsDir() in
-         cmd/nimbo-gui/shortcut_windows.go) must be the REAL folder, not the
+         cmd/othersync-gui/shortcut_windows.go) must be the REAL folder, not the
          package's private copy. A folder a packaged app creates directly under
          Start Menu\Programs is otherwise redirected into
          Packages\<PFN>\LocalCache\Roaming, where Nimbo sees its shortcuts and
@@ -77,8 +77,8 @@
         <!-- Stable launcher alias (%LOCALAPPDATA%\Microsoft\WindowsApps\nimbo-app.exe):
              Start-menu app shortcuts target this with an app-id argument so they
              survive updates (the exe path under WindowsApps changes per version).
-             "-app" suffixed so it never shadows the nimbo CLI binary; must match
-             launcherAlias() in cmd/nimbo-gui/shortcut_windows.go. -->
+             "-app" suffixed so it never shadows the othersync CLI binary; must match
+             launcherAlias() in cmd/othersync-gui/shortcut_windows.go. -->
         <uap3:Extension Category="windows.appExecutionAlias" Executable="nimbo-gui.exe" EntryPoint="Windows.FullTrustApplication">
           <uap3:AppExecutionAlias>
             <desktop:ExecutionAlias Alias="nimbo-app.exe" />

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // partSuffix marks an in-progress download. It matches the engine's local-scan

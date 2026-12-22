@@ -24,12 +24,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/account"
-	"github.com/otherworld/nimbo/internal/agent"
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/notify"
-	"github.com/otherworld/nimbo/internal/transfer"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/account"
+	"github.com/otherworld-dev/othersync/internal/agent"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/notify"
+	"github.com/otherworld-dev/othersync/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // SecretStore is implemented in Kotlin (Android Keystore / EncryptedSharedPreferences)
@@ -120,7 +120,7 @@ var (
 	setupDone bool
 )
 
-// NewClient prepares Nimbo to run out of rootDir (the app's private files
+// NewClient prepares OtherSync to run out of rootDir (the app's private files
 // directory, Context.getFilesDir()) with app passwords kept in secrets. The
 // first call configures the process; later calls return a fresh Client bound
 // to that same setup.

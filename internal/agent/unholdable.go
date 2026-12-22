@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/transport"
-	"github.com/otherworld/nimbo/internal/winname"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/winname"
 )
 
 // UnholdableReason is what "Can't sync" says about a server item whose name

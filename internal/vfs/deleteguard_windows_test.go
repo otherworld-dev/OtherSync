@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // The delete guard (judgeDelete / keepOnServer).

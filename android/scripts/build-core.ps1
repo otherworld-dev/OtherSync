@@ -1,9 +1,9 @@
-# Builds core/nimbo-core.aar from this repo's mobile/ facade via gomobile.
+# Builds core/othersync-core.aar from this repo's mobile/ facade via gomobile.
 #
 # Prereqs: Go; gomobile + gobind on PATH; Android SDK with an NDK under
 # %ANDROID_HOME%\ndk\. The Go engine lives in this same repo, two levels up.
 param(
-    [string]$Out = (Join-Path $PSScriptRoot "..\core\nimbo-core.aar"),
+    [string]$Out = (Join-Path $PSScriptRoot "..\core\othersync-core.aar"),
     [string]$AndroidApi = "26",
     # ABIs to build. "android" = all four (ship builds); "android/arm64" alone
     # is ~4x faster and covers every modern device — use it for the dev loop.

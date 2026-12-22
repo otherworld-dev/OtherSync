@@ -23,11 +23,11 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/psquote"
-	"github.com/otherworld/nimbo/internal/transfer"
-	"github.com/otherworld/nimbo/internal/transport"
-	"github.com/otherworld/nimbo/internal/winname"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/psquote"
+	"github.com/otherworld-dev/othersync/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/winname"
 )
 
 // cfapi seams — package-level function vars so tests can substitute an
@@ -3494,7 +3494,7 @@ func (w *Watcher) reconcileDir(rel, knownETag string) bool {
 			// is verifyPlacement's job; this one is the restart safety net.
 			//
 			// Checked BEFORE the dirty rescue below, because a file can be
-			// both: edited, its upload failed, then moved while Nimbo was
+			// both: edited, its upload failed, then moved while OtherSync was
 			// closed. Rescuing it first uploads the edit at the NEW path and
 			// leaves the server's copy stranded at the old one, which the next
 			// pass of the old parent re-creates locally — the user ends up
@@ -3793,7 +3793,7 @@ func (w *Watcher) reconcileDir(rel, knownETag string) bool {
 		// is a duplicate an Overwrite: T would bury), no data access, and the
 		// bit stays set. Once per start (the first pass is a full sweep): one
 		// identity read per in-sync file is too much for every poll of a large
-		// mount, and the population only grows while Nimbo is running through
+		// mount, and the population only grows while OtherSync is running through
 		// paths that now repoint themselves.
 		if w.fullSweep && ierr == nil && ch.Placeholder && ch.InSync && !ch.NeedsUpload && len(r.Identity) > 0 {
 			// This is also the one open reconcile makes of a healthy-looking

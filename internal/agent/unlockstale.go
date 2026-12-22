@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // StaleLockAge is how old another person's lock has to be before the file's
@@ -15,7 +15,7 @@ import (
 // the file open right now, which is what a lock usually means.
 const StaleLockAge = time.Hour
 
-// CanUnlock reports whether login may clear this lock from Nimbo (#733).
+// CanUnlock reports whether login may clear this lock from OtherSync (#733).
 //
 // Nextcloud lets a file's owner clear anyone's lock on it, and that is the only
 // way a user on a hosted server without occ can free a lock the official client

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/account"
+	"github.com/otherworld-dev/othersync/internal/account"
 )
 
 func TestCheckLocalRouteRefusesHTTPAccount(t *testing.T) {

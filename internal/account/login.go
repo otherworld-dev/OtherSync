@@ -49,7 +49,7 @@ type Credentials struct {
 
 // userAgent is sent as the device name; it appears in the user's
 // Settings → Security → Devices & sessions list next to the app password.
-const userAgent = "Nimbo"
+const userAgent = "OtherSync"
 
 // InitLogin starts a Login Flow v2 against serverURL and returns a Flow whose
 // LoginURL the caller should open in a browser.

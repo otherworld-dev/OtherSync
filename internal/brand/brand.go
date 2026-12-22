@@ -59,7 +59,7 @@ const stockFormerName = "Nimbo"
 // Validate checks the rename fields: a former name differs from the name, and
 // the stock build's former name only goes with the stock app id, so a
 // white-label brand.json copied from the stock one can't pass as a renamed
-// Nimbo.
+// OtherSync.
 func (b Brand) Validate() error {
 	if b.FormerName == "" {
 		return nil

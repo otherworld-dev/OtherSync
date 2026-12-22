@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 // Deck #984 (GitHub #7 reporter's log, 2026-10-26): a folder renamed on the

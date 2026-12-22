@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // Deck d1103: every upload of ours brings the server's push notice for it a

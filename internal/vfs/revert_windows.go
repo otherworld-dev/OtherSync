@@ -19,7 +19,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 // Seams (see the cfapi seams at the top of watcher_windows.go).

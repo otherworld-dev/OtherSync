@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/account"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/account"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // Local network route (see the 2026-09-13 design spec).

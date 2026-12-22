@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // gatedDAV wraps fakeDAV so a transfer of one path hangs until open is

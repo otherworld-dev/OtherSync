@@ -6,7 +6,7 @@ import (
 	"os/user"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brand"
 )
 
 // Sync roots are registered and found by these values; the rename to OtherSync

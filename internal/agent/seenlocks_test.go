@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 func seenLockEngine(t *testing.T) *Engine {

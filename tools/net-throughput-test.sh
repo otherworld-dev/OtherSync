@@ -8,7 +8,7 @@
 # connection cap — not the client and not server compute. This script pinpoints
 # which, by measuring one stream vs many over the exact WebDAV path the app uses.
 #
-# Run it FROM THE CLIENT MACHINE (the one running Nimbo) so it measures the same
+# Run it FROM THE CLIENT MACHINE (the one running OtherSync) so it measures the same
 # network path. The server-side checks at the bottom are run ON the server.
 #
 # Usage:

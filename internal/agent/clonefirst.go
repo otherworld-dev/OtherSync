@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // Download these first (Deck #766). A first sync of a big account takes hours,

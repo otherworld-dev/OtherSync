@@ -69,8 +69,8 @@ Ensure-Tool "windres" @("$env:LOCALAPPDATA\w64devkit\bin", "C:\w64devkit\bin", "
 # if any already has uncommitted changes so we never clobber stock work-in-progress.
 $stock = @(
     "internal/brand/brand.json",
-    "cmd/nimbo-gui/assets/nimbo.ico",
-    "cmd/nimbo-gui/rsrc_windows_amd64.syso",
+    "cmd/othersync-gui/assets/othersync.ico",
+    "cmd/othersync-gui/rsrc_windows_amd64.syso",
     "packaging/msix/AppxManifest.xml",
     "packaging/msix/Assets"
 )
@@ -90,14 +90,14 @@ try {
     # 2) Regenerate icons from the partner accent (auto-derived from brand.json).
     Push-Location (Join-Path $repo "shell\windows\appicon")
     try {
-        & go run .                              # -> cmd/nimbo-gui/assets/nimbo.ico
+        & go run .                              # -> cmd/othersync-gui/assets/othersync.ico
         if ($LASTEXITCODE) { throw "appicon (ico) failed" }
         & go run . logos (Join-Path $msix "Assets")   # -> MSIX PNG logos
         if ($LASTEXITCODE) { throw "appicon (logos) failed" }
     } finally { Pop-Location }
 
     # 2b) Rebuild the resource object so the EXE/window icon embeds the new ico.
-    Push-Location (Join-Path $repo "cmd\nimbo-gui")
+    Push-Location (Join-Path $repo "cmd\othersync-gui")
     try {
         & windres app.rc -O coff -o rsrc_windows_amd64.syso
         if ($LASTEXITCODE) { throw "windres failed" }
@@ -154,7 +154,7 @@ finally {
     Restore-Stock
     # Don't leave the partner build masquerading as the stock Nimbo.msix in the
     # release staging area, or a later `release.ps1 -SkipBuild` would publish it
-    # as a Nimbo release. The partner copies already live under the profile's dist/.
+    # as an OtherSync release. The partner copies already live under the profile's dist/.
     Remove-Item (Join-Path $msix "Nimbo.msix") -ErrorAction SilentlyContinue
     Remove-Item (Join-Path $msix "$($cfg.identityName).appinstaller") -ErrorAction SilentlyContinue
 }

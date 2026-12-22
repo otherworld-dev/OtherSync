@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 // Deck #986 (from GitHub #7's screenshots): in on-demand mode a folder that

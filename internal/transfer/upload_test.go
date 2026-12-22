@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // fakeNC is a minimal Nextcloud WebDAV endpoint covering exactly what Upload

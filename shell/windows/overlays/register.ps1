@@ -1,4 +1,4 @@
-# Registers (or, with -Unregister, removes) the Nimbo Explorer overlay
+# Registers (or, with -Unregister, removes) the OtherSync Explorer overlay
 # handlers. Overlay identifiers live under HKLM, so this self-elevates via UAC.
 # Explorer is restarted afterward so the change takes effect immediately.
 param([switch]$Unregister)

@@ -29,9 +29,9 @@
 # --- kotlinx.serialization -------------------------------------------------
 -keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.**
--keepclassmembers class dev.otherworld.nimbo.** {
+-keepclassmembers class dev.otherworld.othersync.** {
     *** Companion;
 }
--keepclasseswithmembers class dev.otherworld.nimbo.** {
+-keepclasseswithmembers class dev.otherworld.othersync.** {
     kotlinx.serialization.KSerializer serializer(...);
 }

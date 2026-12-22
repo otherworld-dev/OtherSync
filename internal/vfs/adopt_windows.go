@@ -37,9 +37,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // Action is what adopt will do with one pre-existing local entry.

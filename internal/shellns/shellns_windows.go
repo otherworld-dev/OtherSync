@@ -1,6 +1,6 @@
 //go:build windows
 
-// Package shellns adds (and removes) a Nimbo root in the Windows Explorer
+// Package shellns adds (and removes) an OtherSync root in the Windows Explorer
 // navigation pane. It uses the documented "delegate folder" namespace pattern —
 // a CLSID under HKCU that shell32 hosts and points at a target folder — so it
 // needs no COM code and no administrator rights.
@@ -13,7 +13,7 @@
 // install — the Settings toggle looked like it worked because it was reading
 // back its own virtual write, while the navigation pane kept whatever an old
 // unpackaged build had left in the real HKCU. It is the same trap the tray-icon
-// migration documents in applyUpdate (cmd/nimbo-gui/restart_windows.go).
+// migration documents in applyUpdate (cmd/othersync-gui/restart_windows.go).
 //
 // Packaged builds therefore apply the change from a one-shot SCHEDULED TASK: the
 // Task Scheduler service runs it outside our container, so its writes land in
@@ -48,8 +48,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/psquote"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/psquote"
 )
 
 // ownGUIDPrefix is shared by NavGUID and every EntryGUID, so the app's own
@@ -89,7 +89,7 @@ func nameSpaceKey(guid string) string {
 // Supported reports whether the sidebar entry can be configured here.
 func Supported() bool { return true }
 
-// Enabled reports whether the Nimbo sidebar node is registered.
+// Enabled reports whether the OtherSync sidebar node is registered.
 //
 // Only trustworthy on unpackaged builds. Inside the MSIX container this answers
 // from the package's private hive as soon as any build has written there, so a

@@ -5,18 +5,18 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/agent"
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/agent"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // cmdWatch continuously keeps a local folder in sync with a remote folder and
 // surfaces app notifications as desktop toasts, until Ctrl-C. With notify_push
 // it's real-time; otherwise it polls.
 //
-//	nimbo watch <local-dir> [remote-dir]
+//	othersync watch <local-dir> [remote-dir]
 func cmdWatch(ctx context.Context, args []string) error {
 	if len(args) < 1 || len(args) > 2 {
-		return fmt.Errorf("usage: nimbo watch <local-dir> [remote-dir]")
+		return fmt.Errorf("usage: othersync watch <local-dir> [remote-dir]")
 	}
 	p := agent.Pair{LocalDir: args[0]}
 	if len(args) == 2 {

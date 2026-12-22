@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // TestFileStatusInsideOnDemandRoots pins the division of labour for status

@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/brandmark"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brandmark"
 )
 
 var legacyPalette = palette{
@@ -141,13 +141,13 @@ func TestCommittedIconsMatchGenerator(t *testing.T) {
 		}
 		check(name, draw(size), data)
 	}
-	ico, err := os.ReadFile(filepath.Join("..", "..", "..", "cmd", "nimbo-gui", "assets", "nimbo.ico"))
+	ico, err := os.ReadFile(filepath.Join("..", "..", "..", "cmd", "othersync-gui", "assets", "othersync.ico"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	n := int(binary.LittleEndian.Uint16(ico[4:6]))
 	if n != len(icoSizes) {
-		t.Fatalf("nimbo.ico has %d frames, the generator writes %d", n, len(icoSizes))
+		t.Fatalf("othersync.ico has %d frames, the generator writes %d", n, len(icoSizes))
 	}
 	for i := 0; i < n; i++ {
 		e := ico[6+16*i:]
@@ -157,7 +157,7 @@ func TestCommittedIconsMatchGenerator(t *testing.T) {
 		}
 		ln := binary.LittleEndian.Uint32(e[8:12])
 		off := binary.LittleEndian.Uint32(e[12:16])
-		check(fmt.Sprintf("nimbo.ico %d px", size), draw(size), ico[off:off+ln])
+		check(fmt.Sprintf("othersync.ico %d px", size), draw(size), ico[off:off+ln])
 	}
 }
 

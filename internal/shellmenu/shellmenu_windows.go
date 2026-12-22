@@ -10,7 +10,7 @@
 package shellmenu
 
 import (
-	"github.com/otherworld/nimbo/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brand"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -28,7 +28,7 @@ var (
 // Supported reports whether the Explorer integration can be configured here.
 func Supported() bool { return true }
 
-// Enabled reports whether the Nimbo context menu is registered.
+// Enabled reports whether the OtherSync context menu is registered.
 func Enabled() bool {
 	k, err := registry.OpenKey(registry.CURRENT_USER, fileRoot, registry.QUERY_VALUE)
 	if err != nil {

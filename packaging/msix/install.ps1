@@ -1,4 +1,4 @@
-# Installs (or updates) the signed Nimbo MSIX on this machine.
+# Installs (or updates) the signed OtherSync MSIX on this machine.
 # Prereq: make-cert.ps1 has trusted the signing cert, and package.ps1 produced
 # a SIGNED Nimbo.msix. Quit any running Nimbo first.
 $ErrorActionPreference = "Stop"

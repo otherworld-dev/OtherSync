@@ -11,7 +11,7 @@ import (
 
 // HeldLock is a files_lock lock that THIS install currently holds on the server.
 //
-// It is persisted because a default Nextcloud never expires a lock: if Nimbo
+// It is persisted because a default Nextcloud never expires a lock: if OtherSync
 // takes one and the process dies, nothing on the server will ever clear it, and
 // no other user can either (UNLOCK by a non-owner returns 423). This registry is
 // the only way a later run can find its own strays and release them.
@@ -25,7 +25,7 @@ type HeldLock struct {
 	// other way. Its disappearance releases the lock even when the close
 	// event itself was missed (Deck #722).
 	LockFile string `json:"lockFile,omitempty"`
-	// Released marks a note, not a lock: the lock was given back when Nimbo
+	// Released marks a note, not a lock: the lock was given back when OtherSync
 	// exited while its document was still open, so the next start locks it
 	// again if LockFile is still there, and otherwise forgets it.
 	Released bool `json:"released,omitempty"`

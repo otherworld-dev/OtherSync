@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 type fakeLocker struct {
@@ -681,7 +681,7 @@ func TestEditorLockRecordsItsLockFile(t *testing.T) {
 	}
 }
 
-// Quitting Nimbo, an in-app update and Windows ending the session all return
+// Quitting OtherSync, an in-app update and Windows ending the session all return
 // from app.Run without cancelling the engine, so nothing released the locks
 // until the next start; on a default server nothing expires them either
 // (Deck #722). ReleaseLocksForExit is what the exit path now calls: every lock
@@ -727,7 +727,7 @@ func writeOpenFile(t *testing.T, name string) string {
 }
 
 // Quitting (or an in-app update) releases every lock, but a document still
-// open then has to be locked again when Nimbo comes back, or colleagues see it
+// open then has to be locked again when OtherSync comes back, or colleagues see it
 // free while the user is still in it. The exit release therefore leaves a note
 // for each lock whose editor file is still there, and only for those.
 func TestExitReleaseNotesDocumentsStillOpen(t *testing.T) {

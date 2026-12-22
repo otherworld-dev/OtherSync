@@ -1,4 +1,4 @@
-module github.com/otherworld/nimbo
+module github.com/otherworld-dev/othersync
 
 go 1.26
 

@@ -26,20 +26,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/account"
-	"github.com/otherworld/nimbo/internal/activity"
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/notify"
-	"github.com/otherworld/nimbo/internal/policy"
-	"github.com/otherworld/nimbo/internal/push"
-	"github.com/otherworld/nimbo/internal/state"
-	"github.com/otherworld/nimbo/internal/syncguard"
-	"github.com/otherworld/nimbo/internal/transfer"
-	"github.com/otherworld/nimbo/internal/transport"
-	"github.com/otherworld/nimbo/internal/watch"
+	"github.com/otherworld-dev/othersync/internal/account"
+	"github.com/otherworld-dev/othersync/internal/activity"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/notify"
+	"github.com/otherworld-dev/othersync/internal/policy"
+	"github.com/otherworld-dev/othersync/internal/push"
+	"github.com/otherworld-dev/othersync/internal/state"
+	"github.com/otherworld-dev/othersync/internal/syncguard"
+	"github.com/otherworld-dev/othersync/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/watch"
 )
 
 // Pair binds a local directory to a remote folder (files-root-relative; "" is
@@ -460,7 +460,7 @@ func (e *Engine) PushAvailable() bool { return e.caps.NotifyPush != nil }
 
 // LockingAvailable reports whether the server has the files_lock app, which the
 // whole file-locking feature is gated on. Capabilities are fetched once at
-// sign-in, so an admin installing the app while Nimbo runs is not noticed until
+// sign-in, so an admin installing the app while OtherSync runs is not noticed until
 // restart — the same caveat that already applies to notify_push.
 func (e *Engine) LockingAvailable() bool {
 	return e.caps != nil && e.caps.Files.Locking != ""
@@ -883,7 +883,7 @@ func (e *Engine) EnableStatusIcons(dir, displayName, iconPath string) error {
 func (e *Engine) DisableStatusIcons(dir string) { e.statusIcons.disable(dir) }
 
 // TakeLock locks a remote path on the server so other people are told the file
-// is in use. Nimbo owns the lock's whole lifetime from here — see lockMgr.
+// is in use. OtherSync owns the lock's whole lifetime from here — see lockMgr.
 func (e *Engine) TakeLock(ctx context.Context, remotePath string) error {
 	if !e.LockingAvailable() {
 		return fmt.Errorf("this server doesn't have the Files Lock app")
@@ -904,7 +904,7 @@ func (e *Engine) ReleaseAllLocks(ctx context.Context) (int, error) {
 	return e.lockMgr.releaseAll(ctx)
 }
 
-// HeldLocks lists the locks Nimbo currently holds for this account.
+// HeldLocks lists the locks OtherSync currently holds for this account.
 func (e *Engine) HeldLocks() []config.HeldLock { return e.lockMgr.list() }
 
 // lockHeartbeat is how often we re-assert the locks we hold. Re-locking is the
@@ -2455,7 +2455,7 @@ func (e *Engine) localPathsForRemote(remote string) []string {
 // presenceLoop keeps the user's Nextcloud presence dot "online" while the
 // engine runs. Without heartbeats the server decays a user to offline within
 // minutes of their last web/app activity — which made accounts that only run
-// Nimbo look offline to everyone despite syncing happily. The official client
+// OtherSync look offline to everyone despite syncing happily. The official client
 // heartbeats the same way. Best-effort: servers without the user_status app
 // just error quietly.
 func (e *Engine) presenceLoop(ctx context.Context) {
@@ -5582,7 +5582,7 @@ func (e *Engine) Run(ctx context.Context, pairs []Pair, onSync func(Pair, transf
 // went to the server since the last line, per method. Deck #599 (17.5M login
 // rows from one client) could not be traced from the log because it records
 // sync passes and transfers, never the requests behind them; this line is the
-// answer to "what is Nimbo actually sending", in every log, without verbose.
+// answer to "what is OtherSync actually sending", in every log, without verbose.
 // Quiet intervals are skipped so an idle client doesn't fill its log.
 func (e *Engine) logRequestVolume(ctx context.Context) {
 	const every = 15 * time.Minute
