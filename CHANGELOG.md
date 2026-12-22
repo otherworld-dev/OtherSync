@@ -3,6 +3,27 @@
 All notable changes to OtherSync (formerly Nimbo) are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Thumbnails in on-demand folders: pictures and other files show their thumbnail
+  in Explorer, and an online-only file uses the server's preview so it isn't
+  downloaded just to draw it (#42).
+
+### Changed
+
+- New sign-ins show as OtherSync rather than Nimbo under Settings → Security in
+  Nextcloud. Existing ones keep the old name until you sign in again.
+- The command line tool is now othersync rather than nimbo.
+
+### Fixed
+
+- Accounts that sign in with an email address sync again on Nextcloud 35.0.4,
+  which no longer accepts the email address in file paths (#41).
+- Files locked by an account that signs in with an email address no longer show
+  as locked by someone else.
+
 ## [0.5.0] - 2026-12-02
 
 A new look in the Other family colours, and each account gets its own entry in
