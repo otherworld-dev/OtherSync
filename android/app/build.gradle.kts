@@ -34,6 +34,9 @@ plugins {
 android {
     namespace = "dev.otherworld.othersync"
     compileSdk = 36
+    // The installed NDK. Without a match Gradle can't find its strip tool, so
+    // libgojni.so ships unstripped and no symbols reach the bundle.
+    ndkVersion = "27.2.12479018"
 
     val keystorePropertiesFile = rootProject.file("keystore.properties")
     val keystoreProperties = Properties()
@@ -72,6 +75,11 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
+            // Puts the native symbols in the bundle, so Play can show readable
+            // crash reports from the Go core.
+            ndk {
+                debugSymbolLevel = "FULL"
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
