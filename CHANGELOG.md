@@ -38,6 +38,8 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - A folder removed from syncing, and added again while its last sync was still
   running, could no longer be stopped. Files deleted from it afterwards were then
   deleted on the server too.
+- A file moved or renamed on this PC is now only moved on the server. Depending on
+  the two names, a delete of the old one was sent as well.
 - Right after leaving virtual files, a missing file is always restored rather than
   deleted on the server, even if the app can't read which folders that applies to.
 - Linux: app windows open the app rather than staying on the loading screen, links
