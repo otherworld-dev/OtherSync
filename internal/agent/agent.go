@@ -5721,6 +5721,16 @@ func (e *Engine) startWatcher(p Pair) {
 	e.nudges[key] = nudge
 	e.watchDone[key] = done
 	e.watchMu.Unlock()
+	// Asked again now that the watcher is listed. A gate that closed since the
+	// caller asked is either seen here, or closed late enough for whoever closed
+	// it to find this watcher and stop it.
+	if why := e.HeldReason(p.LocalDir); why != "" {
+		slog.Warn("sync folder held back", "dir", p.LocalDir, "why", why)
+		cancel()
+		e.forgetWatcher(key, done)
+		close(done)
+		return
+	}
 	// The folder syncs (again): if stopWatcher took it out of the lane, let
 	// its large transfers back in (see stopLanePair).
 	if l := e.currentLane(); l != nil {
@@ -5854,6 +5864,7 @@ func (e *Engine) StopFolders(timeout time.Duration) bool {
 	for k := range e.watchers {
 		keys = append(keys, k)
 	}
+	e.watchAgain = nil // nor may one waiting for its turn start
 	// Including watchers stopped a moment ago whose pass hasn't ended yet.
 	dones := make([]chan struct{}, 0, len(e.watchDone))
 	for _, d := range e.watchDone {
