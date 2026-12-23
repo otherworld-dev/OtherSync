@@ -16,6 +16,7 @@ import (
 
 	"github.com/otherworld-dev/othersync/internal/brand"
 	"github.com/otherworld-dev/othersync/internal/psquote"
+	"github.com/otherworld-dev/othersync/internal/shellns"
 
 	"golang.org/x/sys/windows"
 )
@@ -127,7 +128,7 @@ func applyUpdate(msixURL string) error {
 		procName = strings.TrimSuffix(base, filepath.Ext(base))
 	}
 	script := updaterScript(msixURL, pfn, logf, taskName, taskXML, pkgName, brand.Current.AppID, exeRegex, procName, vbs)
-	if err := os.WriteFile(ps1, []byte(script), 0o644); err != nil {
+	if err := os.WriteFile(ps1, shellns.ScriptBytes(script), 0o644); err != nil {
 		return err
 	}
 	return scheduleUpdater(ps1, vbs, taskXML, taskName)
@@ -322,9 +323,7 @@ func scheduleUpdater(ps1, vbs, taskXML, taskName string) error {
 	// conhost window created BEFORE -WindowStyle Hidden is processed, flashing
 	// a black box at the user mid-update. wscript.exe is a windowless host, and
 	// Run's window style 0 creates the console hidden from the start.
-	launcher := "CreateObject(\"WScript.Shell\").Run \"powershell -NoProfile -ExecutionPolicy Bypass -File \"\"" +
-		ps1 + "\"\"\", 0, False\r\n"
-	if err := os.WriteFile(vbs, []byte(launcher), 0o644); err != nil {
+	if err := os.WriteFile(vbs, shellns.LauncherBytes(ps1), 0o644); err != nil {
 		return err
 	}
 	// The task definition. schtasks' bare /create defaults to "start only on AC
