@@ -96,6 +96,7 @@ func (a *App) readyFolders(eng *agent.Engine) []config.SyncPair {
 	mode, err := a.modeOf(id)
 	switch planStart(mode, err, cfapi.Supported()) {
 	case startVirtual:
+		a.cancelJob(id, jobFinish)
 		// Virtual files are exclusive: the Cloud Files provider owns the
 		// files, so live pairs over the same tree would fight the watcher.
 		// A whole-account pair says where the root is, so that is recorded
@@ -162,32 +163,6 @@ func (a *App) markLeavingVirtual(id string) error {
 	return err
 }
 
-// finishLeavingVirtual completes a switch to live files that was cut short
-// after the mode was saved: the account is live but its virtual-files root is
-// still recorded. Not when a policy is what makes it live: the account's own
-// choice is still virtual files, and unregistering its root strips the folder.
-func (a *App) finishLeavingVirtual(id string) {
-	d, err := config.Resolve()
-	if err != nil {
-		return
-	}
-	ad := d.WithAccount(id)
-	own, err := ad.AccountSyncMode()
-	if err != nil || own != config.ModeLive {
-		return
-	}
-	if s, err := ad.LoadAccountState(); err != nil || s.OnDemandRoot == "" {
-		return
-	}
-	slog.Info("finishing a switch to live files", "account", id)
-	if err := a.markLeavingVirtual(id); err != nil {
-		slog.Warn("could not mark the folders that were virtual; leaving the root as it is", "err", err)
-		return
-	}
-	a.unregisterRecordedRoot(id)
-	forgetOnDemandRoot(id)
-}
-
 // holdFolder is every engine's pair gate: why this account's folder must not
 // be synced live right now, or "". Asked whenever a watcher is about to start.
 func (a *App) holdFolder(id, dir string) string {
@@ -200,6 +175,9 @@ func (a *App) holdFolder(id, dir string) string {
 	}
 	if mode != config.ModeLive || a.accountMounted(id) {
 		return "This account uses virtual files."
+	}
+	if root, why := a.stillVirtual(id); why != "" && (root == "" || pathWithin(dir, root) || pathWithin(root, dir)) {
+		return why
 	}
 	return a.syncClashFor(id, dir)
 }
@@ -279,6 +257,14 @@ func parseAcctCommand(s string) (acct, cmd string) {
 // modeCommand runs a file-availability command on one account ("" = the shown
 // one). A command it doesn't know is refused.
 func (a *App) modeCommand(acct, cmd string) string {
+	if cmd == "live-finish" {
+		// Before the policy check: it changes no mode, and a policy that sets
+		// live files is one reason it is needed.
+		if acct == "" {
+			acct = a.shownID()
+		}
+		return a.finishLive(acct)
+	}
 	scan := cmd == "ondemand-scan" || cmd == "live-scan" // these answer in JSON
 	if a.policyNow().SyncMode != "" {
 		if scan {
@@ -344,10 +330,14 @@ type modeSteps struct {
 	resetBaselines func(eng *agent.Engine, dir string) error
 	disconnect     func(id string) // the registration stays
 	unmount        func(id string) // for good: Windows strips the cloud state
-	stopEngine     func(id string, shown bool)
-	startEngine    func(id string, shown bool, prev *agent.Engine)
-	clearDir       func(dir string) error
-	settled        func(id, mode string, before map[string]string, rootChanged bool)
+	// Giving up a root after a switch to live files (stillvirtual.go).
+	registered  func(root string) bool
+	unregister  func(root string)
+	convertBack func(ctx context.Context, id, root string, progress func(done, total int)) error
+	stopEngine  func(id string, shown bool)
+	startEngine func(id string, shown bool, prev *agent.Engine)
+	clearDir    func(dir string) error
+	settled     func(id, mode string, before map[string]string, rootChanged bool)
 	// For the flows that restart everything around a switch (signinagain.go).
 	start     func()
 	hasSecret func(id string) bool
@@ -365,8 +355,13 @@ func (a *App) steps() modeSteps {
 		unmount: func(id string) {
 			a.unmountOnDemandFor(id)
 			a.unregisterRecordedRoot(id) // and one it wasn't mounting
-			forgetOnDemandRoot(id)
 		},
+		registered: cfapi.ShellSyncRootRegistered,
+		unregister: func(root string) {
+			cfapi.UnregisterShellSyncRoot(root)
+			_ = cfapi.UnregisterSyncRoot(root)
+		},
+		convertBack: a.convertBack,
 		stopEngine: func(id string, shown bool) {
 			if shown {
 				a.stopShown()
@@ -498,14 +493,24 @@ func (a *App) applyMode(acct, mode string, clear bool) string {
 			resume()
 			return "Couldn't save the setting: " + err.Error()
 		}
-		if err := ad.SetAccountSyncMode(mode); err != nil {
+		// The root stays recorded, and with it the folders in it stay held,
+		// until it holds no virtual files and is unregistered. The restart
+		// below sees to that (finishLeavingVirtual).
+		if err := ad.UpdateAccountState(func(s *config.AccountState) {
+			s.SyncMode = mode
+			if root != "" {
+				s.OnDemandRoot = root
+			}
+		}); err != nil {
 			resume()
 			return "Couldn't save the setting: " + err.Error()
 		}
 		clearAdoptResume(acct) // nothing is converted now, so nothing is owed
-		if hadRoot {
+		if hadRoot && clear {
 			slog.Info("mode switch: unmounting this account's root", "account", acct)
 			step.unmount(acct)
+		} else if hadRoot {
+			step.disconnect(acct)
 		}
 		step.stopEngine(acct, shown)
 		if clear {
@@ -522,7 +527,11 @@ func (a *App) applyMode(acct, mode string, clear bool) string {
 
 	slog.Info("mode switch: starting this account again", "account", acct, "shown", shown)
 	step.startEngine(acct, shown, eng)
-	rootChanged := hadRoot != (mode == config.ModeOnDemand)
+	// Going live the root goes later, and Explorer's restart is offered then.
+	rootChanged := !hadRoot
+	if mode == config.ModeLive {
+		rootChanged = hadRoot && clear
+	}
 	step.settled(acct, mode, before, rootChanged)
 	if _, err := a.acctEngine(acct); err != nil {
 		return "The setting is saved, but syncing couldn't restart. Check the logs."
@@ -573,8 +582,8 @@ func (a *App) modeSettled(id, mode string, before map[string]string, rootChanged
 		a.unregisterAbandonedRoots(id, before)
 	}
 	a.regateAll()
-	if id != a.shownID() {
-		a.syncSidebar() // starting the shown account has just done it
+	if id != a.shownID() || mode == config.ModeLive {
+		a.syncSidebar() // starting the shown account has just done it, bar a root given up since
 	}
 	a.rebuildTrayMenu()
 	if mode == config.ModeLive {
@@ -635,7 +644,10 @@ func (a *App) startLocked(ctx context.Context) {
 // be, someone's virtual-files root: this account's own, a mounted one, or any
 // folder another account uses.
 func (a *App) dropStatusRoot(eng *agent.Engine, dir string) {
-	keep := []string{eng.OnDemandRoot()}
+	if root := eng.OnDemandRoot(); root != "" && pathWithin(dir, root) {
+		return
+	}
+	var keep []string
 	for m := range a.mounts() {
 		keep = append(keep, m)
 	}

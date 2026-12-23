@@ -139,6 +139,9 @@ type App struct {
 	// mountRefused is why an account's folder wasn't mounted last time (account
 	// ID -> message), e.g. because it overlaps another account's folder.
 	mountRefused map[string]string
+	// finishFailed is why an account now on live files couldn't give up its
+	// virtual-files root last time (account id -> message; stillvirtual.go).
+	finishFailed map[string]string
 	// setupPrev holds an account's folder setup while its setup asks whether
 	// to keep the files in a folder it recorded provisionally (guarded by setupMu).
 	setupPrev map[string]setupFolder
@@ -5187,7 +5190,7 @@ type AccountEntryDTO struct {
 	SidebarLabel string `json:"sidebarLabel"`
 	// SyncMode is the account's file availability, "live" or "ondemand" (""
 	// if it couldn't be read). Switching is what is being done about changing
-	// it: "" (nothing), "scan", "convert", "revert" or "switch", with
+	// it: "" (nothing), "scan", "convert", "revert", "switch" or "finish", with
 	// SwitchDone of SwitchTotal files (folders checked, for a scan).
 	SyncMode    string `json:"syncMode"`
 	Switching   string `json:"switching"`
@@ -5196,6 +5199,9 @@ type AccountEntryDTO struct {
 	// SidebarShown is whether this account has an entry in the sidebar when
 	// the sidebar option is on (the user can hide one account's).
 	SidebarShown bool `json:"sidebarShown"`
+	// StillVirtual says why an account on live files has a folder that isn't
+	// syncing yet because it still holds virtual files ("" = it has none).
+	StillVirtual string `json:"stillVirtual"`
 }
 
 // accountEntry builds one account's list entry. The engine-derived fields
@@ -5239,6 +5245,9 @@ func (a *App) ListAccounts() []AccountEntryDTO {
 		e := accountEntry(ac, st.Accounts, def.ID, a.acctStatus[ac.ID], eng)
 		e.SyncMode, _ = a.modeOf(ac.ID)
 		e.Switching, e.SwitchDone, e.SwitchTotal = a.jobProgress(ac.ID)
+		if e.SyncMode == config.ModeLive {
+			_, e.StillVirtual = a.stillVirtual(ac.ID)
+		}
 		out = append(out, e)
 	}
 	return out
@@ -5378,6 +5387,7 @@ func signOutRoute(st *account.Store, shownID, acct string) (target string, shown
 // touches the shown account's engine, mounts or data.
 func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
 	a.cancelJob(id, jobScan)
+	a.cancelJob(id, jobFinish)
 	// Its sync state would be cleared from under a running engine.
 	if id == a.shownID() {
 		return "that account is shown — it can't be signed out on its own"
@@ -5472,6 +5482,7 @@ func (a *App) SignOut(acct string, clearData bool) string {
 	if !shown {
 		return a.signOutOther(d, target, clearData)
 	}
+	a.cancelJob(target, jobFinish)
 	// Unmount only the account signing out; the others keep their roots
 	// registered (unmounting them too flattened their folders, GitHub #11).
 	if target != "" {

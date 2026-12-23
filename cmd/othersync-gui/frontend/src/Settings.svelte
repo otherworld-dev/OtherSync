@@ -6,7 +6,7 @@
   import AccountPage from "./AccountPage.svelte";
   import ModeSwitch from "./ModeSwitch.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
-  import { initialSelection, nextSelection, needsAttention, type AccountEntry, type AppPage, type Selection } from "./accounts";
+  import { initialSelection, nextSelection, needsAttention, stuckVirtual, type AccountEntry, type AppPage, type Selection } from "./accounts";
   import { anyLive, finishedSwitches, type Mode } from "./syncmode";
 
   let brandName = $state("OtherSync");
@@ -431,7 +431,7 @@
   <nav class="side" aria-label="Settings">
     <div class="glabel">Accounts</div>
     {#each accounts as ac (ac.id)}
-      {@const warn = needsAttention(ac)}
+      {@const warn = needsAttention(ac) || stuckVirtual(ac)}
       <button class="srow acctrow" class:sel={selAcctId === ac.id} aria-current={selAcctId === ac.id ? "page" : undefined}
               title={`${ac.user} on ${ac.server}${ac.status ? " — " + ac.status : ""}`}
               onclick={() => (sel = { kind: "account", id: ac.id })}>

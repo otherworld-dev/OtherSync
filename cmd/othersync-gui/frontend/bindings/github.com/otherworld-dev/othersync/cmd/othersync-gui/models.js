@@ -188,7 +188,7 @@ export class AccountEntryDTO {
             /**
              * SyncMode is the account's file availability, "live" or "ondemand" (""
              * if it couldn't be read). Switching is what is being done about changing
-             * it: "" (nothing), "scan", "convert", "revert" or "switch", with
+             * it: "" (nothing), "scan", "convert", "revert", "switch" or "finish", with
              * SwitchDone of SwitchTotal files (folders checked, for a scan).
              * @member
              * @type {string}
@@ -224,6 +224,15 @@ export class AccountEntryDTO {
              * @type {boolean}
              */
             this["sidebarShown"] = false;
+        }
+        if (!("stillVirtual" in $$source)) {
+            /**
+             * StillVirtual says why an account on live files has a folder that isn't
+             * syncing yet because it still holds virtual files ("" = it has none).
+             * @member
+             * @type {string}
+             */
+            this["stillVirtual"] = "";
         }
 
         Object.assign(this, $$source);

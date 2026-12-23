@@ -59,6 +59,9 @@ type RevertPlan struct {
 	// sync will re-download after the switch. Shown to the user before
 	// confirming. Ignored and Unsynced stubs are not in it.
 	DownloadBytes int64
+	// Unread counts folders that couldn't be listed: what is in them is
+	// unknown, so the plan may not be complete.
+	Unread int
 }
 
 // RevertResult is what Run actually did.
@@ -87,6 +90,7 @@ func ScanRevert(localDir string, fate func(rel string) StubFate) (RevertPlan, er
 				return err
 			}
 			if d != nil && d.IsDir() {
+				plan.Unread++
 				return fs.SkipDir
 			}
 			return nil

@@ -10,8 +10,8 @@
   import { ask, tell } from "./dialogs.svelte";
   import FolderPicker from "./FolderPicker.svelte";
   import { planChanges, planEmpty, asksKeepOrDelete, freedBytes, downloadBytes, fmtSize } from "./folderSelection";
-  import { needsAttention, sidebarClashes, type AccountEntry } from "./accounts";
-  import type { Mode } from "./syncmode";
+  import { needsAttention, sidebarClashes, stuckVirtual, type AccountEntry } from "./accounts";
+  import { modeCommand, type Mode } from "./syncmode";
 
   let {
     acct,
@@ -63,7 +63,7 @@
     localDir: string; remoteRoot: string; excludes: string[];
     frozen?: boolean;
     freezeReason?: string; freezeSample?: string[];
-    heldReason?: string; // not syncing: another account uses this folder (#11)
+    heldReason?: string; // not syncing: mostly another account uses this folder (#11)
   };
 
   // Folders
@@ -399,6 +399,15 @@
     return "Using the internet — the local address isn't reachable right now.";
   }
 
+  // Turn the last virtual files in this account's folder back, so it can sync.
+  let finishBusy = $state(false);
+  async function finishLive() {
+    finishBusy = true;
+    const err = await App.SetSyncMode(modeCommand(acctId, "live-finish"));
+    finishBusy = false;
+    if (err) tell({ title: "Couldn't turn the files back", message: err });
+  }
+
   // The account's Explorer sidebar entry is named automatically ("OtherSync - adam", or "Nimbo - adam" for an account from before the rename); the
   // user can give it a name of their own instead (GitHub #19). Saved on change
   // (Enter or leaving the box); an empty box goes back to the automatic name.
@@ -461,6 +470,21 @@
   </div>
 {/if}
 
+{#if acct.stillVirtual}
+  <!-- Live files, but the folder still holds virtual ones: it is held back
+       until they are turned into normal files (stillvirtual.go). -->
+  <div class="freeze" role="status">
+    <div class="freezehead">{stuckVirtual(acct) ? "⚠ Not syncing yet" : "Finishing the switch to live files…"}</div>
+    <p class="freezewhy">{acct.stillVirtual}</p>
+    {#if !stuckVirtual(acct)}
+      {#if acct.switchTotal > 0}<p class="freezewhat">{acct.switchDone.toLocaleString()} of {acct.switchTotal.toLocaleString()} files</p>{/if}
+    {:else if !readOnly}
+      <p class="freezewhat">Files that are only on the server are downloaded afterwards, for the folders you sync. Nothing is deleted from the server.</p>
+      <button class="primary small" disabled={finishBusy || !!acct.switching} onclick={finishLive}>Turn into normal files</button>
+    {/if}
+  </div>
+{/if}
+
 {#if readOnly}
   <p class="fhint ronote">This account isn't syncing right now. Sign in again to change its folders or file availability.</p>
 {:else}
@@ -496,7 +520,7 @@
     <p class="empty">{readOnly ? "No folders synced yet." : "No folders synced yet. Click “Add folder” to choose one."}</p>
   {:else}
     {#each pairs as p}
-      {#if p.heldReason}
+      {#if p.heldReason && p.heldReason !== acct.stillVirtual}
         <!-- Another account syncs this folder too (GitHub #11). It is
              held back so neither account uploads the other's files, and
              resumes once one of them uses a different folder. -->

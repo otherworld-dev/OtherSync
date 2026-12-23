@@ -1,0 +1,254 @@
+package main
+
+// The last step of leaving virtual files. Once an account is live its
+// virtual-files root still has to be given up: every virtual file in it turned
+// back or removed, and only then the root unregistered. Live sync over a folder
+// with online-only files in it, or over a root Windows still guards, can read
+// them as files the user changed or deleted. So:
+//
+//   - the root stays recorded (AccountState.OnDemandRoot) until that is done,
+//     and while it is, holdFolder keeps every folder in or around it from
+//     syncing, with a reason the user is shown;
+//   - a background job does it after the switch, and again at each start if it
+//     was cut short;
+//   - when only an admin policy makes the account live, nothing is converted by
+//     itself: the user's own choice was virtual files, so they are asked.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/otherworld-dev/othersync/internal/account"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/vfs"
+)
+
+// stillVirtual is asked about an account on live files: the virtual-files root
+// it hasn't given up yet, and why. An unreadable setup gives a reason and no
+// root, which holds everything.
+func (a *App) stillVirtual(id string) (root, why string) {
+	d, err := config.Resolve()
+	if err != nil {
+		return "", msgUnreadableHeld
+	}
+	ad := d.WithAccount(id)
+	s, serr := ad.LoadAccountState()
+	own, oerr := ad.AccountSyncMode()
+	if errors.Join(serr, oerr) != nil {
+		return "", msgUnreadableHeld
+	}
+	if s.OnDemandRoot == "" {
+		return "", ""
+	}
+	if j := a.jobOf(id); j != nil && j.kind == jobFinish {
+		return s.OnDemandRoot, "The files here are being turned back into normal files. Syncing starts when that's done."
+	}
+	if own != config.ModeLive {
+		return s.OnDemandRoot, "Your organisation has set this account to live files, but its folder still holds virtual files. Turn them into normal files to start syncing."
+	}
+	a.switchMu.Lock()
+	defer a.switchMu.Unlock()
+	if why := a.finishFailed[id]; why != "" {
+		return s.OnDemandRoot, why
+	}
+	return s.OnDemandRoot, "This folder still holds virtual files. Turn them into normal files to start syncing."
+}
+
+const msgUnreadableHeld = "This account's settings couldn't be read, so its folders are held back."
+
+// leftVirtualRoots lists the roots that accounts on live files, other than
+// exclude, still have to give up: nobody else may sync those either.
+func (a *App) leftVirtualRoots(d config.Dirs, st account.Store, exclude string) []accountFolder {
+	var l folderList
+	for _, ac := range st.Accounts {
+		if ac.ID == exclude {
+			continue
+		}
+		if mode, err := a.modeOf(ac.ID); err != nil || mode != config.ModeLive {
+			continue // counted with what it mounts
+		}
+		if s, err := d.WithAccount(ac.ID).LoadAccountState(); err == nil {
+			l.add(accountLabel(ac), s.OnDemandRoot)
+		}
+	}
+	return l.out
+}
+
+// finishLive is the button on the account's page: turn what is left into
+// normal files. Under a policy this is also where the user agrees to it, so
+// live becomes the account's own choice.
+func (a *App) finishLive(id string) string {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if _, err := a.acctEngine(id); err != nil {
+		return err.Error()
+	}
+	if mode, err := a.modeOf(id); err != nil || mode != config.ModeLive {
+		return "This account isn't set to live files."
+	}
+	if a.jobOf(id) != nil {
+		return "This account's file availability is already being changed. Wait for that to finish first."
+	}
+	d, err := config.Resolve()
+	if err == nil {
+		err = d.WithAccount(id).SetAccountSyncMode(config.ModeLive)
+	}
+	if err != nil {
+		return "Couldn't save the setting: " + err.Error()
+	}
+	a.finishLeavingVirtual(id)
+	return ""
+}
+
+// finishLeavingVirtual starts giving up the root of an account that is now
+// live, if it still has one. The caller holds engineMu.
+func (a *App) finishLeavingVirtual(id string) {
+	root, why := a.stillVirtual(id)
+	if root == "" {
+		return
+	}
+	d, err := config.Resolve()
+	if err != nil {
+		return
+	}
+	if own, err := d.WithAccount(id).AccountSyncMode(); err != nil || own != config.ModeLive {
+		slog.Warn("live files by policy, but the folder still holds virtual files; waiting for the user", "account", id, "root", root)
+		a.toastAccount(forAccount(id, why))
+		return
+	}
+	if j := a.jobOf(id); j != nil && j.kind == jobFinish {
+		return // the app's engines restarted meanwhile; it carries on
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	job := a.takeOverJob(id, jobFinish, cancel, true)
+	slog.Info("giving up the virtual-files root", "account", id, "root", root)
+	go func() {
+		defer cancel()
+		err := a.giveUpRoot(ctx, job, id, root)
+		if ctx.Err() != nil {
+			err = nil // signed out or closing; the next start picks it up
+		}
+		a.switchMu.Lock()
+		if a.finishFailed == nil {
+			a.finishFailed = map[string]string{}
+		}
+		delete(a.finishFailed, id)
+		if err != nil {
+			a.finishFailed[id] = "This folder still holds virtual files. " + err.Error()
+		}
+		a.switchMu.Unlock()
+		a.endJob(job)
+		if err != nil {
+			slog.Warn("could not give up the virtual-files root; its folders stay held", "account", id, "root", root, "err", err)
+			a.toastAccount(forAccount(id, root+" isn't syncing yet. "+err.Error()))
+		}
+		a.emit("account")
+	}()
+}
+
+// giveUpRoot turns what is left in root into normal files, unregisters it, and
+// only then forgets it, which lets its folders sync. Every error is a sentence
+// for the user and leaves the folders held.
+func (a *App) giveUpRoot(ctx context.Context, job *switchJob, id, root string) error {
+	unreadable := errors.New("This account's settings couldn't be read. Try again.")
+	d, st, ok := accountsAndDirs()
+	if !ok {
+		return unreadable
+	}
+	if _, ok := claimedFoldersStrict(d, st); !ok {
+		return unreadable // can't tell whether another account syncs it
+	}
+	if msg := folderClash(root, activeAccountFolders(d, st, id, a.modeOf)); msg != "" {
+		return errors.New(msg)
+	}
+	if err := a.markLeavingVirtual(id); err != nil {
+		return unreadable
+	}
+	step := a.steps()
+	if err := step.convertBack(ctx, id, root, func(done, total int) {
+		job.done.Store(int64(done))
+		job.total.Store(int64(total))
+	}); err != nil {
+		return err
+	}
+
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Anything may have been switched or restarted since.
+	mode, merr := a.modeOf(id)
+	ad := d.WithAccount(id)
+	s, serr := ad.LoadAccountState()
+	if errors.Join(merr, serr) != nil {
+		return unreadable
+	}
+	if mode != config.ModeLive || a.accountMounted(id) || s.OnDemandRoot != root {
+		return nil
+	}
+	was := step.registered(root)
+	step.unregister(root)
+	if step.registered(root) {
+		return errors.New("Windows didn't let go of the folder. Restart your PC and try again.")
+	}
+	if err := ad.UpdateAccountState(func(s *config.AccountState) { s.OnDemandRoot = "" }); err != nil {
+		return unreadable
+	}
+	slog.Info("virtual-files root given up; its folders may sync", "account", id, "root", root)
+	step.settled(id, mode, nil, was)
+	return nil
+}
+
+// convertBack makes sure no virtual file is left in root. It connects to the
+// folder first unless there is clearly nothing to do: Windows only turns files
+// back, or lists a folder nobody has opened yet, for a connected provider. Such
+// a folder is answered as empty here, and live sync then downloads what it
+// holds (markLeavingVirtual).
+func (a *App) convertBack(ctx context.Context, id, root string, progress func(done, total int)) error {
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		if isDir(filepath.VolumeName(root) + string(filepath.Separator)) {
+			return nil // deleted, and any virtual files with it
+		}
+		return errors.New("The folder isn't there. Connect the drive it is on and try again.")
+	}
+	left := func(p vfs.RevertPlan) int { return p.Total() + p.Unread }
+	plan, err := vfs.ScanRevert(root, nil)
+	if err == nil && left(plan) == 0 && !cfapi.ShellSyncRootRegistered(root) {
+		return nil
+	}
+	exe, _ := os.Executable()
+	key, err := cfapi.MountStream(root, sidebarLabelFor(account.Account{ID: id}), exe,
+		func(context.Context, []byte, int64, int64) (io.ReadCloser, error) {
+			return nil, errors.New("the folder is going back to normal files")
+		},
+		// Never nil: that means "couldn't list" and leaves the caller waiting.
+		func(string) []cfapi.PlaceholderInfo { return []cfapi.PlaceholderInfo{} })
+	if err != nil {
+		slog.Warn("could not connect to the folder to turn its files back", "root", root, "err", err)
+		return errors.New("Windows couldn't open it as a virtual folder. If another sync app uses it, stop that first, then try again.")
+	}
+	defer cfapi.Disconnect(root, key)
+	if plan, err = vfs.ScanRevert(root, nil); err == nil {
+		res := plan.Run(ctx, root, progress)
+		slog.Info("turned the rest of a virtual folder back", "root", root, "reverted", res.Reverted, "stubsDeleted", res.Deleted, "failed", res.Failed)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		plan, err = vfs.ScanRevert(root, nil)
+	}
+	if err != nil {
+		slog.Warn("could not read the virtual folder", "root", root, "err", err)
+		return errors.New("The folder couldn't be read. Try again.")
+	}
+	if n := left(plan); n > 0 {
+		return fmt.Errorf("%s of its files or folders couldn't be changed. Close any programs using them and try again.", thousands(n))
+	}
+	return nil
+}

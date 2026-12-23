@@ -272,22 +272,24 @@ func (a *App) syncClashFor(accountID, dir string) string {
 	if !ok {
 		return ""
 	}
-	return folderClash(dir, activeAccountFolders(d, st, accountID, a.modeOf))
+	return folderClash(dir, append(activeAccountFolders(d, st, accountID, a.modeOf), a.leftVirtualRoots(d, st, accountID)...))
 }
 
 // prepareLivePairs readies an account's live sync pairs before its engine
 // runs: pairs parked by an earlier on-demand spell come back, and a folder
 // another account is syncing is gated rather than synced (the #11 state, where
-// each account would upload the other's files). The gate is asked again
-// whenever watchers start, so a held folder resumes once the other account has
-// moved away. Returns the pairs to run.
+// each account would upload the other's files), as is one that still holds
+// virtual files. The gate is asked again whenever watchers start, so a held
+// folder resumes once the reason is gone. Returns the pairs to run.
 func (a *App) prepareLivePairs(eng *agent.Engine) []config.SyncPair {
 	eng.RestoreRememberedPairs()
 	pairs, _ := eng.Pairs()
 	var run []config.SyncPair
 	for _, p := range pairs {
 		if why := eng.HeldReason(p.LocalDir); why != "" {
-			a.warnFolderClash(eng, p.LocalDir, why)
+			if a.syncClashFor(eng.Account.ID, p.LocalDir) != "" {
+				a.warnFolderClash(eng, p.LocalDir, why)
+			}
 			continue
 		}
 		run = append(run, p)
@@ -359,16 +361,20 @@ func (a *App) suggestedFolderFor(eng *agent.Engine) string {
 // heldReasoner is the part of the engine localDeleteBlocked needs.
 type heldReasoner interface{ HeldReason(localDir string) string }
 
-// localDeleteBlocked refuses deleting the local files of a held-back folder:
-// another account syncs the same folder, so the files are that account's too,
-// and it would push the deletions to its server once it resumes. Removing or
-// deselecting the folder while keeping the files is always allowed.
+// localDeleteBlocked refuses deleting the local files of a held-back folder.
+// Mostly another account syncs the same folder, so the files are that account's
+// too, and it would push the deletions to its server once it resumes. Removing
+// or deselecting the folder while keeping the files is always allowed.
 func localDeleteBlocked(eng heldReasoner, localDir string, deleteLocal bool) string {
-	if !deleteLocal || eng.HeldReason(localDir) == "" {
+	if !deleteLocal {
 		return ""
 	}
-	return "Another account uses this folder too, so its files can't be deleted from here. " +
-		"Remove it and keep the files, or deal with it from the other account."
+	why := eng.HeldReason(localDir)
+	if why == "" {
+		return ""
+	}
+	return "This folder isn't syncing, so its files can't be deleted from here. " + why +
+		" You can still remove it and keep the files."
 }
 
 
@@ -465,14 +471,6 @@ func (a *App) unmountOnDemandFor(accountID string) {
 		slog.Info("on-demand mount removed", "dir", dir, "account", accountID)
 	}
 	a.refreshOverlayRoots()
-}
-
-// forgetOnDemandRoot drops an account's recorded virtual-files root (the
-// account left virtual files, so the folder is no longer one).
-func forgetOnDemandRoot(accountID string) {
-	if d, err := config.Resolve(); err == nil {
-		_ = d.WithAccount(accountID).UpdateAccountState(func(s *config.AccountState) { s.OnDemandRoot = "" })
-	}
 }
 
 // mayMountUnchosen reports whether an account with no folder recorded may be

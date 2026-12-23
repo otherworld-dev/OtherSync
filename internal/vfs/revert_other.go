@@ -12,6 +12,7 @@ type RevertPlan struct {
 	Ignored       []string
 	Unsynced      []string
 	DownloadBytes int64
+	Unread        int
 }
 
 type RevertResult struct {

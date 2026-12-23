@@ -32,6 +32,8 @@ type modeRig struct {
 	heldBusy  map[string]string // step -> why the account's folder was held while it ran
 	clearErr  error
 	stopHangs bool
+	rooted    map[string]bool             // the roots Windows has registered
+	convert   func(context.Context) error // turning what is left in one back
 }
 
 func newModeRig(t *testing.T) *modeRig {
@@ -47,7 +49,9 @@ func newModeRig(t *testing.T) *modeRig {
 		account.Account{ID: "a", ServerURL: "https://one.example.com", LoginName: "amy"},
 		account.Account{ID: "b", ServerURL: "https://two.example.com", LoginName: "bob"},
 	)
-	r := &modeRig{App: &App{ctx: context.Background()}, d: d, home: t.TempDir(), heldBusy: map[string]string{}}
+	r := &modeRig{App: &App{ctx: context.Background()}, d: d, home: t.TempDir(), heldBusy: map[string]string{},
+		rooted: map[string]bool{}, convert: func(context.Context) error { return nil }}
+	_ = d.UpdateSettings(func(s *config.Settings) { s.MuteNotifications = true }) // no toasts from tests
 	r.eng = &agent.Engine{Account: account.Account{ID: "a", LoginName: "amy"}}
 	r.addSecondary("b", &secondaryEngine{eng: &agent.Engine{Account: account.Account{ID: "b", LoginName: "bob"}}, cancel: func() {}})
 	note := func(step, id string) {
@@ -72,7 +76,11 @@ func newModeRig(t *testing.T) *modeRig {
 			if dir, m := r.mountOf(id); m != nil {
 				r.dropMount(dir)
 			}
-			forgetOnDemandRoot(id)
+		},
+		registered: func(root string) bool { return r.rooted[root] },
+		unregister: func(root string) { delete(r.rooted, root) },
+		convertBack: func(ctx context.Context, id, root string, progress func(done, total int)) error {
+			return r.convert(ctx)
 		},
 		stopEngine: func(id string, shown bool) {
 			note("stop", id)
@@ -256,8 +264,8 @@ func TestSwitchTouchesOnlyItsAccount(t *testing.T) {
 		want                          []string
 	}{
 		{"background to virtual, shown virtual", "b", "live", "ondemand", "ondemand", []string{"stopFolders b", "disconnect b", "stop b", "start b", "settled b"}},
-		{"background to live, shown virtual", "b", "ondemand", "live", "ondemand", []string{"stopFolders b", "unmount b", "stop b", "start b", "settled b"}},
-		{"shown to live, background virtual", "a", "ondemand", "live", "ondemand", []string{"stopFolders a", "unmount a", "stop a", "start a", "settled a"}},
+		{"background to live, shown virtual", "b", "ondemand", "live", "ondemand", []string{"stopFolders b", "disconnect b", "stop b", "start b", "settled b"}},
+		{"shown to live, background virtual", "a", "ondemand", "live", "ondemand", []string{"stopFolders a", "disconnect a", "stop a", "start a", "settled a"}},
 		{"shown to virtual, background live", "a", "live", "ondemand", "live", []string{"stopFolders a", "disconnect a", "stop a", "start a", "settled a"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -283,8 +291,12 @@ func TestSwitchTouchesOnlyItsAccount(t *testing.T) {
 			if got := r.accountMounted(c.id); got != (c.to == "ondemand") {
 				t.Errorf("mounted = %v in %s", got, c.to)
 			}
-			if !r.changed {
-				t.Error("the root changed, but Explorer isn't offered a restart")
+			// Going live the root is only given up later, and offers it then.
+			if r.changed != (c.to == "ondemand") {
+				t.Errorf("Explorer's restart offered: %v", r.changed)
+			}
+			if c.to == "live" && r.holdFolder(c.id, mine) == "" {
+				t.Error("the folder may sync while its root is still there")
 			}
 			if e, _ := r.acctEngine(other); e != otherEng {
 				t.Error("the other account's engine was restarted")
@@ -573,29 +585,179 @@ func TestMountRefusesALiveAccount(t *testing.T) {
 	}
 }
 
-// Cut short after "live" was saved but before the root was gone: the next start
-// finishes the job for that account, and only for one that really chose live.
-func TestFinishLeavingVirtual(t *testing.T) {
+// leaving sets an account up as live with a root it still has to give up.
+func (r *modeRig) leaving(t *testing.T, id, own, root string) {
+	t.Helper()
+	if err := r.d.WithAccount(id).UpdateAccountState(func(s *config.AccountState) { s.SyncMode, s.OnDemandRoot = own, root }); err != nil {
+		t.Fatal(err)
+	}
+	r.rooted[root] = true
+}
+
+// finish starts giving the root up, as every start of the account does, and
+// waits for it.
+func (r *modeRig) finish(id string) {
+	r.engineMu.Lock()
+	r.finishLeavingVirtual(id)
+	j := r.jobOf(id)
+	r.engineMu.Unlock()
+	if j != nil {
+		<-j.ended
+	}
+}
+
+// The folders in a root wait until no virtual file is left in it and Windows
+// has let go of it, in that order.
+func TestRootIsGivenUpBeforeItsFoldersSync(t *testing.T) {
 	r := newModeRig(t)
 	root := filepath.Join(r.home, "bob")
-	set := func(id, mode string) {
-		_ = r.d.WithAccount(id).UpdateAccountState(func(s *config.AccountState) { s.SyncMode, s.OnDemandRoot = mode, root })
+	docs, apart := filepath.Join(root, "Docs"), filepath.Join(r.home, "elsewhere")
+	r.leaving(t, "b", "live", root)
+	r.convert = func(context.Context) error {
+		if !r.rooted[root] {
+			t.Error("unregistered while it may still hold virtual files")
+		}
+		if !r.d.IsPostRevert(root) {
+			t.Error("the folder isn't marked")
+		}
+		for _, dir := range []string{root, docs, r.home} {
+			if r.holdFolder("b", dir) == "" {
+				t.Errorf("%s may sync during the conversion", dir)
+			}
+		}
+		if r.holdFolder("a", docs) == "" {
+			t.Error("another account may sync inside it")
+		}
+		if why := r.holdFolder("b", apart); why != "" {
+			t.Errorf("a folder outside it is held: %s", why)
+		}
+		if msg := r.SetSyncMode("acct:b\nondemand"); msg == "" {
+			t.Error("a second change was let in")
+		}
+		return nil
 	}
-	set("b", "live")
-	set("a", "ondemand")
-	r.finishLeavingVirtual("b")
-	r.finishLeavingVirtual("b") // again is fine
-	if s, _ := r.folderState(t, "b"); s.OnDemandRoot != "" {
-		t.Error("the root is still recorded")
+	r.finish("b")
+	if s, _ := r.folderState(t, "b"); s.OnDemandRoot != "" || r.rooted[root] {
+		t.Error("the root wasn't given up")
 	}
-	if !r.d.IsPostRevert(root) {
-		t.Error("the folder isn't marked")
+	if why := r.holdFolder("b", docs); why != "" {
+		t.Errorf("still held: %s", why)
 	}
-	// A policy forcing live doesn't make it a's choice: its root stays.
+	if !slices.Contains(r.calls, "settled b") || !r.changed {
+		t.Error("held folders aren't asked again, or Explorer isn't offered a restart")
+	}
+	calls := len(r.calls)
+	if r.finish("b"); len(r.calls) != calls {
+		t.Error("it was done twice")
+	}
+}
+
+// Whatever goes wrong, the folders stay held, the root stays recorded, and the
+// page says why. The button tries again.
+func TestRootNotGivenUpStaysHeld(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		prep func(r *modeRig, root string)
+		mend func(r *modeRig, root string)
+		want string
+	}{
+		{"files in use",
+			func(r *modeRig, _ string) { r.convert = func(context.Context) error { return errors.New("In use.") } },
+			func(r *modeRig, _ string) { r.convert = func(context.Context) error { return nil } }, "In use."},
+		{"Windows won't let go",
+			func(r *modeRig, _ string) { r.steps.unregister = func(string) {} },
+			func(r *modeRig, root string) { r.steps.unregister = func(string) { delete(r.rooted, root) } }, "didn't let go"},
+		{"another account syncs a folder in it",
+			func(r *modeRig, root string) {
+				_ = r.d.WithAccount("a").SavePairs([]config.SyncPair{{LocalDir: filepath.Join(root, "x"), RemoteRoot: "x"}})
+			},
+			func(r *modeRig, _ string) { _ = r.d.WithAccount("a").SavePairs(nil) }, "already used by"},
+		{"the other account's setup is unreadable",
+			func(r *modeRig, _ string) { _ = os.WriteFile(r.d.WithAccount("a").PairsFile(), []byte("{"), 0o600) },
+			func(r *modeRig, _ string) { _ = r.d.WithAccount("a").SavePairs(nil) }, "couldn't be read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newModeRig(t)
+			root := filepath.Join(r.home, "bob")
+			r.leaving(t, "b", "live", root)
+			c.prep(r, root)
+			r.finish("b")
+			if s, _ := r.folderState(t, "b"); s.OnDemandRoot != root || !r.rooted[root] {
+				t.Error("the root was given up")
+			}
+			if why := r.holdFolder("b", root); !strings.Contains(why, c.want) {
+				t.Errorf("held because %q, want %q in it", why, c.want)
+			}
+			c.mend(r, root)
+			if msg := r.SetSyncMode("acct:b\nlive-finish"); msg != "" {
+				t.Fatal(msg)
+			}
+			if j := r.jobOf("b"); j != nil {
+				<-j.ended
+			}
+			if why := r.holdFolder("b", root); why != "" {
+				t.Errorf("trying again left it held: %s", why)
+			}
+		})
+	}
+}
+
+// A policy forcing live doesn't make it the user's choice: nothing is converted
+// until they say so, and until then nothing syncs.
+func TestPolicyLiveWaitsForTheUser(t *testing.T) {
+	r := newModeRig(t)
+	root := filepath.Join(r.home, "bob")
+	r.leaving(t, "b", "ondemand", root)
+	converted := false
+	r.convert = func(context.Context) error { converted = true; return nil }
+	if msg := r.SetSyncMode("acct:b\nlive-finish"); msg == "" {
+		t.Error("an account on virtual files was converted")
+	}
 	withPolicyMode(r.App, "live")
-	r.finishLeavingVirtual("a")
-	if s, _ := r.folderState(t, "a"); s.OnDemandRoot != root {
-		t.Error("the root of an account that still wants virtual files was given up")
+	r.finish("b")
+	if s, _ := r.folderState(t, "b"); converted || s.OnDemandRoot != root || s.SyncMode != "ondemand" {
+		t.Fatal("converted without being asked")
+	}
+	if why := r.holdFolder("b", root); !strings.Contains(why, "organisation") {
+		t.Errorf("held because %q", why)
+	}
+	if _, why := r.stillVirtual("b"); why == "" {
+		t.Error("its page says nothing")
+	}
+	if msg := r.SetSyncMode("acct:b\nlive-finish"); msg != "" {
+		t.Fatal(msg)
+	}
+	if j := r.jobOf("b"); j != nil {
+		<-j.ended
+	}
+	if !converted || r.holdFolder("b", root) != "" {
+		t.Error("the button didn't finish it")
+	}
+}
+
+// Signing out in the middle stops it with nothing given up.
+func TestGivingUpARootIsCancelled(t *testing.T) {
+	r := newModeRig(t)
+	root := filepath.Join(r.home, "bob")
+	r.leaving(t, "b", "live", root)
+	r.convert = func(ctx context.Context) error { r.cancelJob("b", jobFinish); return nil }
+	r.finish("b")
+	if s, _ := r.folderState(t, "b"); s.OnDemandRoot != root || !r.rooted[root] {
+		t.Error("the root was given up")
+	}
+}
+
+// Nothing there, or never opened as a virtual folder: nothing to convert, and
+// Windows isn't involved.
+func TestConvertBackWithNothingToDo(t *testing.T) {
+	r := newModeRig(t)
+	if err := os.WriteFile(filepath.Join(r.home, "plain.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{r.home, filepath.Join(r.home, "gone")} {
+		if err := r.App.convertBack(context.Background(), "b", root, nil); err != nil {
+			t.Errorf("%s: %v", root, err)
+		}
 	}
 }
 

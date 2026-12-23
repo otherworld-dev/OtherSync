@@ -16,13 +16,14 @@ const (
 	jobConvert = "convert" // turning the files there into virtual files
 	jobRevert  = "revert"  // turning them back
 	jobSwitch  = "switch"  // the switch itself
+	jobFinish  = "finish"  // giving up the virtual-files root after it (stillvirtual.go)
 )
 
 type switchJob struct {
 	acct string
 	kind string
-	// resumed: a conversion a restart cut short, picked up again at start. Not
-	// something the user is doing now, so it doesn't stop another account.
+	// resumed: work that picks up again by itself if it is cut short, such as a
+	// conversion found half done at start. It doesn't stop another account.
 	resumed     bool
 	cancel      context.CancelFunc // nil when it can't be cancelled
 	done, total atomic.Int64

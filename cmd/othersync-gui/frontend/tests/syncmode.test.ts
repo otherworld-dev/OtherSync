@@ -11,7 +11,7 @@ function acct(id: string, over: Partial<AccountEntry> = {}): AccountEntry {
     id, user: id, server: "https://example.com/cloud", active: false, status: "",
     route: "", routeReason: "", running: true, syncing: false, localAddress: "",
     localPinned: false, sidebarName: "", sidebarAuto: "", sidebarLabel: id, sidebarShown: true,
-    syncMode: "live", switching: "", switchDone: 0, switchTotal: 0, ...over,
+    syncMode: "live", switching: "", switchDone: 0, switchTotal: 0, stillVirtual: "", ...over,
   };
 }
 
