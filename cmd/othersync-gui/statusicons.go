@@ -1,6 +1,10 @@
 package main
 
-import "log/slog"
+import (
+	"log/slog"
+
+	"github.com/otherworld-dev/othersync/internal/agent"
+)
 
 // cleanupStatusRoots unregisters any live-pair status root left behind by
 // v0.1.0.245-247, which auto-registered every live pair as a status-only
@@ -12,19 +16,13 @@ import "log/slog"
 // handlers, Setup.exe's elevated step), the Status column stays a
 // virtual-files-mode thing, and this heals installs that briefly did
 // register. Unregistration is idempotent and cheap when nothing is there.
-func (a *App) cleanupStatusRoots() {
-	if a.eng == nil {
-		return
-	}
-	pairs, err := a.eng.Pairs()
+func (a *App) cleanupStatusRoots(eng *agent.Engine) {
+	pairs, err := eng.Pairs()
 	if err != nil {
 		slog.Warn("status-root cleanup: could not list pairs", "err", err)
 		return
 	}
 	for _, p := range pairs {
-		if a.mount(p.LocalDir) != nil {
-			continue // a real on-demand root, not ours to touch
-		}
-		a.eng.DisableStatusIcons(p.LocalDir)
+		a.dropStatusRoot(eng, p.LocalDir)
 	}
 }

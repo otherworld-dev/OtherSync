@@ -13,33 +13,30 @@ import (
 // that registers or unregisters a sync root must offer an Explorer restart,
 // or the user sits in front of stale columns wondering where the icons went.
 //
-// Source-inspection test (the SetSyncMode flow is glue no unit harness can
-// run): the switch paths must gate the offer on the PREVIOUS mode so a
-// first-run "live" setup — where no root ever existed — doesn't toast noise.
+// The offer itself is a toast, so this checks the source: what follows a switch
+// offers it, only when the switch changed the account's root (a first-run
+// "live" setup, where no root ever existed, must not toast noise), and the
+// toast's click is handled. TestSwitch… in syncmode_test.go covers when a root
+// counts as changed.
 func TestModeSwitchOffersExplorerRestart(t *testing.T) {
-	src, err := os.ReadFile("service.go")
+	src, err := os.ReadFile("syncmode.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := string(src)
-	start := strings.Index(body, "func (a *App) SetSyncMode(mode string) string {")
-	if start < 0 {
-		t.Fatal("SetSyncMode not found")
+	_, fn, ok := strings.Cut(string(src), "func (a *App) modeSettled(")
+	if !ok {
+		t.Fatal("modeSettled not found")
 	}
-	end := strings.Index(body[start:], "\n}")
-	if end < 0 {
-		t.Fatal("SetSyncMode end not found")
-	}
-	fn := body[start : start+end]
-
-	if !strings.Contains(fn, "offerExplorerRestart") {
-		t.Error("SetSyncMode never offers an Explorer restart — mode switches leave stale Status columns/icons")
-	}
-	if !strings.Contains(fn, "prevMode") {
-		t.Error("the offer isn't gated on the previous mode — a first-run live setup would toast for no reason")
+	fn, _, _ = strings.Cut(fn, "\n}")
+	if !strings.Contains(fn, "if rootChanged {\n\t\ta.offerExplorerRestart()") {
+		t.Error("a mode switch never offers an Explorer restart, or offers it when no root changed")
 	}
 
-	if !strings.Contains(body, `case "explorer-restart":`) {
+	svc, err := os.ReadFile("service.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(svc), `case "explorer-restart":`) {
 		t.Error("dispatchToastActivation has no explorer-restart case — the toast would be a dead click")
 	}
 }

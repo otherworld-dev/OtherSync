@@ -237,7 +237,7 @@ func (a *App) carryOnWith(lost, next account.Account) {
 			})
 			return
 		}
-		a.start(a.ctx)
+		a.startLocked(a.ctx)
 		a.emit("account")
 		a.rebuildTrayMenu()
 	}()
@@ -315,8 +315,11 @@ func (a *App) completeSignIn(creds account.Credentials, want SignInTargetDTO) (a
 		return true, err
 	}
 	a.clearAuthLost(id)
+	a.engineMu.Lock()
 	a.stopSecondary(id) // a running one starts again on the new password
 	a.startSecondaries(a.ctx)
+	a.engineMu.Unlock()
+	a.syncSidebar() // its folder may only now be a cloud root
 	a.emit("account")
 	return true, nil
 }
@@ -324,6 +327,8 @@ func (a *App) completeSignIn(creds account.Credentials, want SignInTargetDTO) (a
 // restartShown restarts syncing on the shown account from the store, the way
 // a fresh sign-in always has.
 func (a *App) restartShown() {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
 	if a.eng != nil {
 		a.disconnectAllOnDemand()
 		a.stopEngine()

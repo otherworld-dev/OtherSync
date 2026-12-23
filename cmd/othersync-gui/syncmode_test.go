@@ -1,0 +1,723 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/otherworld-dev/othersync/internal/account"
+	"github.com/otherworld-dev/othersync/internal/agent"
+	"github.com/otherworld-dev/othersync/internal/config"
+)
+
+// modeRig is an app with two accounts, "a" shown and "b" in the background,
+// whose engines and roots are stand-ins: every outside step of a switch is
+// recorded as "<step> <account>" instead of done.
+type modeRig struct {
+	*App
+	d         config.Dirs
+	home      string
+	calls     []string
+	steps     modeSteps
+	noMount   bool
+	changed   bool
+	heldBusy  map[string]string // step -> why the account's folder was held while it ran
+	clearErr  error
+	stopHangs bool
+}
+
+func newModeRig(t *testing.T) *modeRig {
+	t.Helper()
+	for _, k := range []string{"APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
+		t.Setenv(k, t.TempDir())
+	}
+	d, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedAccounts(t, d,
+		account.Account{ID: "a", ServerURL: "https://one.example.com", LoginName: "amy"},
+		account.Account{ID: "b", ServerURL: "https://two.example.com", LoginName: "bob"},
+	)
+	r := &modeRig{App: &App{ctx: context.Background()}, d: d, home: t.TempDir(), heldBusy: map[string]string{}}
+	r.eng = &agent.Engine{Account: account.Account{ID: "a", LoginName: "amy"}}
+	r.addSecondary("b", &secondaryEngine{eng: &agent.Engine{Account: account.Account{ID: "b", LoginName: "bob"}}})
+	note := func(step, id string) {
+		r.calls = append(r.calls, step+" "+id)
+		r.heldBusy[step] = r.heldAccount(id)
+	}
+	r.steps = modeSteps{
+		supported: func() bool { return true },
+		stopFolders: func(e *agent.Engine) bool {
+			note("stopFolders", e.Account.ID)
+			return !r.stopHangs
+		},
+		resetBaselines: func(e *agent.Engine, dir string) error { note("reset", e.Account.ID); return nil },
+		disconnect: func(id string) {
+			note("disconnect", id)
+			if dir, m := r.mountOf(id); m != nil {
+				r.dropMount(dir)
+			}
+		},
+		unmount: func(id string) {
+			note("unmount", id)
+			if dir, m := r.mountOf(id); m != nil {
+				r.dropMount(dir)
+			}
+			forgetOnDemandRoot(id)
+		},
+		stopEngine: func(id string, shown bool) {
+			note("stop", id)
+			if shown {
+				r.stopShown()
+			} else {
+				r.dropSecondary(id)
+			}
+		},
+		startEngine: func(id string, shown bool, prev *agent.Engine) {
+			note("start", id)
+			if shown {
+				r.eng = &agent.Engine{Account: prev.Account}
+			} else {
+				r.addSecondary(id, &secondaryEngine{eng: &agent.Engine{Account: prev.Account}})
+			}
+			s, _ := d.WithAccount(id).LoadAccountState()
+			if mode, err := r.modeOf(id); err == nil && mode == config.ModeOnDemand && !r.noMount {
+				r.addMount(s.OnDemandRoot, &odMount{accountID: id})
+			}
+		},
+		clearDir: func(dir string) error { note("clear", filepath.Base(dir)); return r.clearErr },
+		settled: func(id, mode string, before map[string]string, rootChanged bool) {
+			note("settled", id)
+			r.changed = rootChanged
+		},
+	}
+	r.testSteps = &r.steps
+	return r
+}
+
+// use sets an account up: its mode, its folder and its whole-account pair or,
+// with virtual files, its mounted root.
+func (r *modeRig) use(t *testing.T, id, mode, dir string) {
+	t.Helper()
+	ad := r.d.WithAccount(id)
+	if err := ad.UpdateAccountState(func(s *config.AccountState) {
+		s.SyncMode, s.BaseDir = mode, dir
+		if mode == config.ModeOnDemand {
+			s.OnDemandRoot = dir
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if mode == config.ModeOnDemand {
+		r.addMount(dir, &odMount{accountID: id})
+		return
+	}
+	if err := ad.SavePairs([]config.SyncPair{{LocalDir: dir}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// folderState is everything saved about an account's folders.
+func (r *modeRig) folderState(t *testing.T, id string) (config.AccountState, []config.SyncPair) {
+	t.Helper()
+	s, err := r.d.WithAccount(id).LoadAccountState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs, err := r.d.WithAccount(id).LoadPairs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, pairs
+}
+
+func TestPlanStart(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		mode      string
+		err       error
+		supported bool
+		want      startPlan
+	}{
+		{"live", "live", nil, true, startLive},
+		{"live without virtual files support", "live", nil, false, startLive},
+		{"virtual", "ondemand", nil, true, startVirtual},
+		{"virtual, unsupported: never falls back to downloading it all", "ondemand", nil, false, startNothing},
+		{"unreadable: neither", "", errors.New("locked"), true, startNothing},
+		{"unknown value", "backup", nil, true, startNothing},
+	} {
+		if got := planStart(c.mode, c.err, c.supported); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestModeOfIsPerAccountAndPolicyWins(t *testing.T) {
+	r := newModeRig(t)
+	if m, err := r.modeOf("a"); err != nil || m != "live" {
+		t.Fatalf("nothing set: %q, %v", m, err)
+	}
+	_ = r.d.UpdateSettings(func(s *config.Settings) { s.SyncMode = "ondemand" })
+	_ = r.d.WithAccount("b").SetAccountSyncMode("live")
+	if m, _ := r.modeOf("a"); m != "ondemand" {
+		t.Fatalf("a has no mode of its own, so the app-wide one: %q", m)
+	}
+	if m, _ := r.modeOf("b"); m != "live" {
+		t.Fatalf("b has its own: %q", m)
+	}
+	if r.GetSyncMode() != "ondemand" {
+		t.Fatal("GetSyncMode isn't the shown account's")
+	}
+	if err := os.WriteFile(r.d.WithAccount("b").AccountStateFile(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := r.modeOf("b"); err == nil {
+		t.Fatalf("an unreadable mode was guessed as %q", m)
+	}
+	withPolicyMode(r.App, "live")
+	for _, id := range []string{"a", "b"} {
+		if m, err := r.modeOf(id); err != nil || m != "live" {
+			t.Fatalf("policy, %s: %q, %v", id, m, err)
+		}
+	}
+	if msg := r.SetSyncMode("acct:a\nlive"); msg != msgModeManaged {
+		t.Fatalf("a switch under a policy: %q", msg)
+	}
+}
+
+func TestParseAcctCommand(t *testing.T) {
+	for _, c := range []struct{ in, acct, cmd string }{
+		{"live", "", "live"},
+		{"acct:bob@two.example.com\nondemand-scan", "bob@two.example.com", "ondemand-scan"},
+		{"acct:bob", "", ""}, // malformed: not a command for the shown account
+		{"acct:\nlive", "", ""},
+	} {
+		if acct, cmd := parseAcctCommand(c.in); acct != c.acct || cmd != c.cmd {
+			t.Errorf("%q: got %q, %q", c.in, acct, cmd)
+		}
+	}
+}
+
+func TestUnknownCommandsAreRefused(t *testing.T) {
+	r := newModeRig(t)
+	for _, cmd := range []string{"", "backup", "acct:zz\nlive", "acct:b"} {
+		if msg := r.SetSyncMode(cmd); msg == "" {
+			t.Errorf("%q was accepted", cmd)
+		}
+	}
+	if s, _ := r.d.LoadSettings(); s.SyncMode != "" || len(r.calls) != 0 {
+		t.Fatalf("something changed: %q %v", s.SyncMode, r.calls)
+	}
+}
+
+// The point of the whole thing (and of GitHub #11): a switch works on its own
+// account and leaves the other's mount, engine and settings exactly alone.
+func TestSwitchTouchesOnlyItsAccount(t *testing.T) {
+	for _, c := range []struct {
+		name, id, from, to, otherMode string
+		want                          []string
+	}{
+		{"background to virtual, shown virtual", "b", "live", "ondemand", "ondemand", []string{"stopFolders b", "disconnect b", "stop b", "start b", "settled b"}},
+		{"background to live, shown virtual", "b", "ondemand", "live", "ondemand", []string{"stopFolders b", "unmount b", "stop b", "start b", "settled b"}},
+		{"shown to live, background virtual", "a", "ondemand", "live", "ondemand", []string{"stopFolders a", "unmount a", "stop a", "start a", "settled a"}},
+		{"shown to virtual, background live", "a", "live", "ondemand", "live", []string{"stopFolders a", "disconnect a", "stop a", "start a", "settled a"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newModeRig(t)
+			other := map[string]string{"a": "b", "b": "a"}[c.id]
+			mine, theirs := filepath.Join(r.home, "mine"), filepath.Join(r.home, "theirs")
+			r.use(t, c.id, c.from, mine)
+			r.use(t, other, c.otherMode, theirs)
+			otherEng, _ := r.acctEngine(other)
+			otherState, otherPairs := r.folderState(t, other)
+			_, otherMount := r.mountOf(other)
+
+			if msg := r.SetSyncMode("acct:" + c.id + "\n" + c.to); msg != "" {
+				t.Fatal(msg)
+			}
+
+			if !slices.Equal(r.calls, c.want) {
+				t.Errorf("steps %v, want %v", r.calls, c.want)
+			}
+			if m, _ := r.modeOf(c.id); m != c.to {
+				t.Errorf("mode is %q", m)
+			}
+			if got := r.accountMounted(c.id); got != (c.to == "ondemand") {
+				t.Errorf("mounted = %v in %s", got, c.to)
+			}
+			if !r.changed {
+				t.Error("the root changed, but Explorer isn't offered a restart")
+			}
+			if e, _ := r.acctEngine(other); e != otherEng {
+				t.Error("the other account's engine was restarted")
+			}
+			if _, m := r.mountOf(other); m != otherMount {
+				t.Error("the other account's mount changed")
+			}
+			if s, p := r.folderState(t, other); !reflect.DeepEqual(s, otherState) || !reflect.DeepEqual(p, otherPairs) {
+				t.Errorf("the other account's setup changed: %+v %v", s, p)
+			}
+			// Held for as long as anything about the folder is changing, free
+			// again by the time it restarts.
+			for _, step := range []string{"stopFolders", "disconnect", "unmount", "stop"} {
+				if why, ran := r.heldBusy[step]; ran && why == "" {
+					t.Errorf("the account's folders were free to sync during %q", step)
+				}
+			}
+			if r.heldBusy["start"] != "" || r.heldAccount(c.id) != "" {
+				t.Error("the account's folders are still held")
+			}
+			if r.jobOf(c.id) != nil {
+				t.Error("the switch still counts as running")
+			}
+		})
+	}
+}
+
+// Leaving virtual files: every folder that comes back is marked, so the first
+// live pass restores what is missing rather than deleting it on the server.
+func TestSwitchToLiveMarksEveryFolder(t *testing.T) {
+	r := newModeRig(t)
+	root := filepath.Join(r.home, "root")
+	docs := filepath.Join(root, "Docs")
+	r.use(t, "b", "ondemand", root)
+	_ = r.d.WithAccount("b").UpdateAccountState(func(s *config.AccountState) {
+		s.RememberedPairs = []config.SyncPair{{LocalDir: docs, RemoteRoot: "Docs"}}
+	})
+	if msg := r.SetSyncMode("acct:b\nlive"); msg != "" {
+		t.Fatal(msg)
+	}
+	for _, dir := range []string{root, docs} {
+		if !r.d.IsPostRevert(dir) {
+			t.Errorf("%s isn't marked", dir)
+		}
+	}
+}
+
+// Everything that refuses a switch does it with nothing changed.
+func TestSwitchRefusalsChangeNothing(t *testing.T) {
+	type tc struct {
+		name, cmd string
+		prep      func(t *testing.T, r *modeRig)
+	}
+	for _, c := range []tc{
+		{"a live folder of the other account is inside", "acct:a\nondemand", func(t *testing.T, r *modeRig) {
+			r.use(t, "a", "live", r.home)
+			r.use(t, "b", "live", filepath.Join(r.home, "b"))
+		}},
+		{"it is inside the other account's virtual root", "acct:b\nondemand", func(t *testing.T, r *modeRig) {
+			r.use(t, "a", "ondemand", r.home)
+			r.use(t, "b", "live", filepath.Join(r.home, "b"))
+		}},
+		{"a put-away folder would come back into the other's root", "acct:b\nlive", func(t *testing.T, r *modeRig) {
+			r.use(t, "a", "ondemand", filepath.Join(r.home, "a"))
+			r.use(t, "b", "ondemand", filepath.Join(r.home, "b"))
+			_ = r.d.WithAccount("b").UpdateAccountState(func(s *config.AccountState) {
+				s.RememberedPairs = []config.SyncPair{{LocalDir: filepath.Join(r.home, "a", "x"), RemoteRoot: "x"}}
+			})
+		}},
+		{"its settings can't be read", "acct:b\nondemand", func(t *testing.T, r *modeRig) {
+			if err := os.WriteFile(r.d.WithAccount("b").PairsFile(), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"not supported here", "acct:b\nondemand", func(t *testing.T, r *modeRig) {
+			r.use(t, "b", "live", filepath.Join(r.home, "b"))
+			r.steps.supported = func() bool { return false }
+		}},
+		{"a sync won't end", "acct:b\nondemand", func(t *testing.T, r *modeRig) {
+			r.use(t, "b", "live", filepath.Join(r.home, "b"))
+			r.stopHangs = true
+		}},
+		{"start fresh over a folder the other account claims", "acct:b\nondemand-fresh", func(t *testing.T, r *modeRig) {
+			r.use(t, "b", "live", filepath.Join(r.home, "b"))
+			_ = r.d.WithAccount("a").UpdateAccountState(func(s *config.AccountState) {
+				s.RememberedPairs = []config.SyncPair{{LocalDir: filepath.Join(r.home, "b", "x"), RemoteRoot: "x"}}
+			})
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newModeRig(t)
+			c.prep(t, r)
+			before, _ := r.d.WithAccount("b").LoadAccountState()
+			if msg := r.SetSyncMode(c.cmd); msg == "" {
+				t.Fatal("it went ahead")
+			}
+			for _, call := range r.calls {
+				if !strings.HasPrefix(call, "stopFolders") {
+					t.Errorf("it did %q", call)
+				}
+			}
+			if after, _ := r.d.WithAccount("b").LoadAccountState(); !reflect.DeepEqual(before, after) {
+				t.Errorf("saved %+v", after)
+			}
+			if r.heldAccount("a")+r.heldAccount("b") != "" || r.switchUnderWay("") != "" {
+				t.Error("the account is left held or busy")
+			}
+		})
+	}
+}
+
+// Side by side is fine as long as the folders are apart, whatever the modes,
+// and a "choose"-mode parent folder that syncs nothing itself is no clash.
+func TestSwitchClashGoesByEachAccountsOwnMode(t *testing.T) {
+	r := newModeRig(t)
+	r.use(t, "a", "live", filepath.Join(r.home, "nc", "docs"))
+	_ = r.d.WithAccount("a").UpdateAccountState(func(s *config.AccountState) { s.BaseDir = filepath.Join(r.home, "nc") })
+	r.use(t, "b", "live", filepath.Join(r.home, "nc", "bob"))
+	if msg := r.SetSyncMode("acct:b\nondemand"); msg != "" {
+		t.Fatal(msg)
+	}
+	// Now that a's folder is live and b's is a root, neither may enter the other's.
+	if r.syncClashFor("a", filepath.Join(r.home, "nc", "bob", "sub")) == "" {
+		t.Error("a live folder inside another account's root was allowed")
+	}
+	if r.syncClashFor("b", filepath.Join(r.home, "nc", "docs", "sub")) == "" {
+		t.Error("a root inside another account's live folder was allowed")
+	}
+}
+
+func TestActiveAccountFoldersCountsBothWhenTheModeIsUnknown(t *testing.T) {
+	r := newModeRig(t)
+	live, root := filepath.Join(r.home, "live"), filepath.Join(r.home, "root")
+	_ = r.d.WithAccount("b").SavePairs([]config.SyncPair{{LocalDir: live, RemoteRoot: "x"}})
+	_ = r.d.WithAccount("b").UpdateAccountState(func(s *config.AccountState) { s.OnDemandRoot = root })
+	_, st, _ := accountsAndDirs()
+	got := activeAccountFolders(r.d, st, "a", func(string) (string, error) { return "", errors.New("locked") })
+	if len(got) != 2 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// Start fresh to virtual files: baselines go while the engine is up, the engine
+// stops before anything is deleted, and only then is the setup forgotten.
+func TestStartFreshOrder(t *testing.T) {
+	r := newModeRig(t)
+	dir := filepath.Join(r.home, "bob")
+	r.use(t, "b", "live", dir)
+	if msg := r.SetSyncMode("acct:b\nondemand-fresh"); msg != "" {
+		t.Fatal(msg)
+	}
+	want := []string{"stopFolders b", "reset b", "disconnect b", "stop b", "clear bob", "start b", "settled b"}
+	if !slices.Equal(r.calls, want) {
+		t.Fatalf("steps %v, want %v", r.calls, want)
+	}
+	s, pairs := r.folderState(t, "b")
+	if len(pairs)+len(s.RememberedPairs) != 0 || s.OnDemandRoot != dir || s.SyncMode != "ondemand" {
+		t.Fatalf("%+v %v", s, pairs)
+	}
+
+	r.calls = nil
+	_ = r.d.WithAccount("b").UpdateAccountState(func(s *config.AccountState) {
+		s.RememberedPairs = []config.SyncPair{{LocalDir: dir}}
+	})
+	if msg := r.SetSyncMode("acct:b\nlive-fresh"); msg != "" {
+		t.Fatal(msg)
+	}
+	want = []string{"stopFolders b", "reset b", "unmount b", "stop b", "clear bob", "start b", "settled b"}
+	if !slices.Equal(r.calls, want) {
+		t.Fatalf("steps %v, want %v", r.calls, want)
+	}
+	if s, _ := r.folderState(t, "b"); len(s.RememberedPairs) != 0 {
+		t.Fatal("the old folder setup would come back")
+	}
+}
+
+// A folder that can't be emptied leaves the account live with its setup, syncing
+// again: its baselines are gone, so what was removed downloads again.
+func TestStartFreshDeleteFailureKeepsTheOldMode(t *testing.T) {
+	r := newModeRig(t)
+	r.use(t, "b", "live", filepath.Join(r.home, "bob"))
+	r.clearErr = errors.New("in use")
+	if msg := r.SetSyncMode("acct:b\nondemand-fresh"); !strings.Contains(msg, "in use") {
+		t.Fatalf("got %q", msg)
+	}
+	s, pairs := r.folderState(t, "b")
+	if s.SyncMode != "live" || len(pairs) != 1 || r.accountMounted("b") {
+		t.Fatalf("%+v %v", s, pairs)
+	}
+	if e, err := r.acctEngine("b"); err != nil || e == nil {
+		t.Fatal("the account isn't running")
+	}
+}
+
+// Going live the setup is forgotten either way: nothing may sync a folder that
+// was left half deleted.
+func TestStartFreshLiveDeleteFailureSyncsNothing(t *testing.T) {
+	r := newModeRig(t)
+	dir := filepath.Join(r.home, "bob")
+	r.use(t, "b", "ondemand", dir)
+	_ = r.d.WithAccount("b").UpdateAccountState(func(s *config.AccountState) {
+		s.RememberedPairs = []config.SyncPair{{LocalDir: dir}}
+	})
+	r.clearErr = errors.New("in use")
+	if msg := r.SetSyncMode("acct:b\nlive-fresh"); !strings.Contains(msg, "in use") {
+		t.Fatalf("got %q", msg)
+	}
+	if s, pairs := r.folderState(t, "b"); s.SyncMode != "live" || len(pairs)+len(s.RememberedPairs) != 0 {
+		t.Fatalf("%+v %v", s, pairs)
+	}
+}
+
+func TestFailedMountIsReported(t *testing.T) {
+	r := newModeRig(t)
+	r.use(t, "b", "live", filepath.Join(r.home, "bob"))
+	r.noMount = true
+	if msg := r.SetSyncMode("acct:b\nondemand"); !strings.Contains(msg, "Couldn't take over") {
+		t.Fatalf("got %q", msg)
+	}
+	r.refuseMount("b", "because")
+	r.refuseMount("a", "someone else's reason")
+	if msg := r.SetSyncMode("acct:b\nondemand"); msg != "because" {
+		t.Fatalf("got %q", msg)
+	}
+}
+
+// The gate is what keeps live watchers off a virtual-files account, however and
+// whenever something tries to start one.
+func TestHoldFolder(t *testing.T) {
+	r := newModeRig(t)
+	dir := filepath.Join(r.home, "bob")
+	r.use(t, "b", "live", dir)
+	if why := r.holdFolder("b", dir); why != "" {
+		t.Fatalf("an ordinary live folder is held: %q", why)
+	}
+	release := r.holdAccount("b")
+	if r.holdFolder("b", dir) == "" || r.holdFolder("a", filepath.Join(r.home, "amy")) != "" {
+		t.Error("the hold isn't on b alone")
+	}
+	release()
+	release()
+
+	_ = r.d.WithAccount("b").SetAccountSyncMode("ondemand")
+	if r.holdFolder("b", dir) == "" {
+		t.Error("virtual files, but free to sync live")
+	}
+	// Live by now (a switch cut short), but its root is still mounted.
+	_ = r.d.WithAccount("b").SetAccountSyncMode("live")
+	r.addMount(dir, &odMount{accountID: "b"})
+	if r.holdFolder("b", dir) == "" {
+		t.Error("mounted, but free to sync live")
+	}
+	r.dropMount(dir)
+	if err := os.WriteFile(r.d.WithAccount("b").AccountStateFile(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r.holdFolder("b", dir) == "" {
+		t.Error("mode unreadable, but free to sync live")
+	}
+}
+
+// Mounting asks for the mode itself, so no route in can mount a live account.
+func TestMountRefusesALiveAccount(t *testing.T) {
+	r := newModeRig(t)
+	_ = r.d.WithAccount("a").SetAccountSyncMode("ondemand")
+	_ = r.d.WithAccount("b").SetAccountSyncMode("live")
+	eng, _ := r.acctEngine("b")
+	dir := filepath.Join(r.home, "bob")
+	if err := r.mountOnDemandWith(eng, nil, nil, nil, dir, ""); err == nil {
+		t.Fatal("mounted")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("it made the folder")
+	}
+}
+
+// Cut short after "live" was saved but before the root was gone: the next start
+// finishes the job for that account, and only for one that really chose live.
+func TestFinishLeavingVirtual(t *testing.T) {
+	r := newModeRig(t)
+	root := filepath.Join(r.home, "bob")
+	set := func(id, mode string) {
+		_ = r.d.WithAccount(id).UpdateAccountState(func(s *config.AccountState) { s.SyncMode, s.OnDemandRoot = mode, root })
+	}
+	set("b", "live")
+	set("a", "ondemand")
+	r.finishLeavingVirtual("b")
+	r.finishLeavingVirtual("b") // again is fine
+	if s, _ := r.folderState(t, "b"); s.OnDemandRoot != "" {
+		t.Error("the root is still recorded")
+	}
+	if !r.d.IsPostRevert(root) {
+		t.Error("the folder isn't marked")
+	}
+	// A policy forcing live doesn't make it a's choice: its root stays.
+	withPolicyMode(r.App, "live")
+	r.finishLeavingVirtual("a")
+	if s, _ := r.folderState(t, "a"); s.OnDemandRoot != root {
+		t.Error("the root of an account that still wants virtual files was given up")
+	}
+}
+
+// Showing another account, or signing one out, only moves the app-wide copy
+// kept for older versions. No account's own mode follows it.
+func TestModesSurviveSwitchingAndSigningOut(t *testing.T) {
+	r := newModeRig(t)
+	_ = r.d.UpdateSettings(func(s *config.Settings) { s.SyncMode = "ondemand" })
+	r.recordShownMode("a") // the first start after an update
+	_ = r.d.WithAccount("b").SetAccountSyncMode("live")
+	appWide := func() string { s, _ := r.d.LoadSettings(); return s.SyncMode }
+
+	r.recordShownMode("b") // b shown
+	if a, _ := r.modeOf("a"); a != "ondemand" || appWide() != "live" {
+		t.Fatalf("after showing b: a is %q, app-wide %q", a, appWide())
+	}
+	r.recordShownMode("a")
+	if b, _ := r.modeOf("b"); b != "live" || appWide() != "ondemand" {
+		t.Fatalf("after showing a: b is %q, app-wide %q", b, appWide())
+	}
+	if err := forgetAccountFiles(r.d, "a", "", true, func(string) error { return nil }, r.clearSyncData); err != nil {
+		t.Fatal(err)
+	}
+	r.recordShownMode("b")
+	if b, _ := r.modeOf("b"); b != "live" || appWide() != "live" {
+		t.Fatalf("after signing a out: b is %q, app-wide %q", b, appWide())
+	}
+}
+
+func TestOneSwitchAtATime(t *testing.T) {
+	r := newModeRig(t)
+	r.use(t, "a", "live", filepath.Join(r.home, "amy"))
+	r.use(t, "b", "live", filepath.Join(r.home, "bob"))
+	stopped := ""
+	job, msg := r.beginJob("a", jobRevert, func() { stopped = "a" }, false)
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	if msg := r.SetSyncMode("acct:b\nondemand"); !strings.Contains(msg, "amy on one.example.com") {
+		t.Errorf("b's switch during a's: %q", msg)
+	}
+	if msg := r.SetSyncMode("acct:a\nondemand"); !strings.Contains(msg, "already being changed") {
+		t.Errorf("a second switch of a: %q", msg)
+	}
+	if msg := r.SwitchAccount("b"); !strings.Contains(msg, "is being changed") {
+		t.Errorf("showing b during a's revert: %q", msg)
+	}
+	// Signing b out doesn't disturb a; stopping a, or everything, would.
+	if r.switchUnderWay("b") != "" || r.switchUnderWay("a") == "" || r.switchUnderWay("") == "" {
+		t.Error("switchUnderWay is wrong")
+	}
+	// Cancel is for the account it names.
+	r.SetSyncMode("acct:b\nrevert-cancel")
+	r.SetSyncMode("acct:b\nondemand-cancel")
+	if stopped != "" {
+		t.Error("cancelling b's stopped a's")
+	}
+	job.done.Store(3)
+	job.total.Store(9)
+	if k, d, n := r.jobProgress("a"); k != jobRevert || d != 3 || n != 9 {
+		t.Errorf("a's progress: %s %d/%d", k, d, n)
+	}
+	if k, _, _ := r.jobProgress("b"); k != "" {
+		t.Errorf("b shows a's %s", k)
+	}
+	r.SetSyncMode("acct:a\nrevert-cancel")
+	if stopped != "a" {
+		t.Error("a's own cancel did nothing")
+	}
+	r.endJob(job)
+	if msg := r.SetSyncMode("acct:b\nondemand"); msg != "" {
+		t.Errorf("once a's is over: %q", msg)
+	}
+}
+
+// A conversion picked up again at start isn't something the user is doing, so
+// it holds nobody else up. Its own account can still go back to live, which
+// stops it and waits until it has let go of the files.
+func TestResumedConversionBlocksOnlyItsAccount(t *testing.T) {
+	r := newModeRig(t)
+	r.use(t, "a", "ondemand", filepath.Join(r.home, "amy"))
+	r.use(t, "b", "live", filepath.Join(r.home, "bob"))
+	ctx, cancel := context.WithCancel(context.Background())
+	job := r.takeOverJob("a", jobConvert, cancel, true)
+	finished := false
+	go func() {
+		<-ctx.Done()
+		time.Sleep(20 * time.Millisecond)
+		finished = true
+		r.endJob(job)
+	}()
+	if msg := r.SetSyncMode("acct:b\nondemand"); msg != "" {
+		t.Errorf("b: %q", msg)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("b's switch stopped a's conversion")
+	}
+	if msg := r.SetSyncMode("acct:a\nlive"); msg != "" || !finished {
+		t.Errorf("a: %q, conversion over: %v", msg, finished)
+	}
+}
+
+// The switch hands over to its conversion: the switch ending must not end that.
+func TestJobTakenOver(t *testing.T) {
+	r := newModeRig(t)
+	sw, _ := r.beginJob("a", jobSwitch, nil, false)
+	conv := r.takeOverJob("a", jobConvert, nil, false)
+	r.endJob(sw)
+	r.endJob(sw)
+	if !r.converting("a") || r.converting("b") {
+		t.Fatal("the conversion isn't the running job")
+	}
+	r.endJob(conv)
+	if r.jobOf("a") != nil {
+		t.Fatal("still running")
+	}
+}
+
+// A plan is for the account and folder it was made for, once.
+func TestAdoptNeedsItsOwnPlan(t *testing.T) {
+	r := newModeRig(t)
+	r.use(t, "a", "live", filepath.Join(r.home, "amy"))
+	r.use(t, "b", "live", filepath.Join(r.home, "bob"))
+	if msg := r.SetSyncMode("acct:b\nondemand-adopt"); msg != msgScanAgain {
+		t.Errorf("no plan: %q", msg)
+	}
+	r.setPendingAdopt(&adoptPending{acct: "a", dir: filepath.Join(r.home, "amy")})
+	if msg := r.SetSyncMode("acct:b\nondemand-adopt"); msg != msgScanAgain {
+		t.Errorf("a's plan: %q", msg)
+	}
+	r.SetSyncMode("acct:b\nondemand-cancel")
+	if r.pendingAdopt == nil {
+		t.Error("b's cancel dropped a's plan")
+	}
+	r.setPendingAdopt(&adoptPending{acct: "b", dir: filepath.Join(r.home, "elsewhere")})
+	if msg := r.SetSyncMode("acct:b\nondemand-adopt"); msg != msgScanAgain {
+		t.Errorf("another folder's plan: %q", msg)
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("something happened: %v", r.calls)
+	}
+	r.setPendingAdopt(&adoptPending{acct: "b", dir: filepath.Join(r.home, "bob")})
+	if msg := r.SetSyncMode("acct:b\nondemand-adopt"); msg != "" || !r.accountMounted("b") {
+		t.Errorf("its own plan: %q", msg)
+	}
+}
+
+// With modes side by side, our own sidebar entries are for the live accounts
+// only; Windows supplies the others'.
+func TestSidebarEntriesSkipCloudAccounts(t *testing.T) {
+	r := newModeRig(t)
+	r.use(t, "a", "ondemand", filepath.Join(r.home, "amy"))
+	r.use(t, "b", "live", filepath.Join(r.home, "bob"))
+	cloud := r.cloudAccounts()
+	if !cloud["a"] || cloud["b"] {
+		t.Fatalf("cloud accounts: %v", cloud)
+	}
+	got := r.wantedSidebarEntries(cloud)
+	if len(got) != 1 || got[0].ID != "b" || got[0].Target != filepath.Join(r.home, "bob") || wantsNav(got) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func withPolicyMode(a *App, mode string) {
+	a.licMu.Lock()
+	defer a.licMu.Unlock()
+	a.pol.SyncMode = mode
+}

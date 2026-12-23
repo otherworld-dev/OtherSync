@@ -136,6 +136,10 @@ func TestSuggestAccountFolderAfterRename(t *testing.T) {
 	}
 }
 
+func allIn(mode string) func(string) (string, error) {
+	return func(string) (string, error) { return mode, nil }
+}
+
 // What another account is actually SYNCING is what can collide at run time:
 // its live pairs in live mode, its mounted root in on-demand mode. Parked pairs
 // and a "choose"-mode parent folder sync nothing and must not hold anything back
@@ -160,11 +164,11 @@ func TestActiveAccountFoldersCountsOnlyWhatSyncs(t *testing.T) {
 		}
 		return m
 	}
-	live := dirs(activeAccountFolders(d, st, "a", "live"))
+	live := dirs(activeAccountFolders(d, st, "a", allIn(config.ModeLive)))
 	if !live[`C:\B\Photos`] || live[`C:\B`] || live[`C:\Parked`] {
 		t.Fatalf("live mode: %v", live)
 	}
-	od := dirs(activeAccountFolders(d, st, "a", "ondemand"))
+	od := dirs(activeAccountFolders(d, st, "a", allIn(config.ModeOnDemand)))
 	if !od[`C:\B`] || od[`C:\B\Photos`] || od[`C:\Parked`] {
 		t.Fatalf("on-demand mode: %v", od)
 	}
@@ -221,7 +225,7 @@ func TestActiveAccountFoldersPrefersTheMountedRoot(t *testing.T) {
 		s.BaseDir = `C:\Old`
 		s.OnDemandRoot = `C:\Mounted`
 	})
-	got := activeAccountFolders(d, st, "a", "ondemand")
+	got := activeAccountFolders(d, st, "a", allIn(config.ModeOnDemand))
 	if len(got) != 1 || got[0].Dir != `C:\Mounted` {
 		t.Fatalf("got %v", got)
 	}
