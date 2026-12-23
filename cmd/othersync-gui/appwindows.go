@@ -121,7 +121,10 @@ function ext(u){try{
  if(HOME&&a.origin===HOME)return null;
  return a.href;
 }catch(e){return null;}}
-function send(u){try{window.chrome.webview.postMessage(PREFIX+u);return true;}catch(e){return false;}}
+function send(u){
+ try{window.chrome.webview.postMessage(PREFIX+u);return true;}catch(e){}
+ try{window.webkit.messageHandlers.external.postMessage(PREFIX+u);return true;}catch(e){} // WebKitGTK
+ return false;}
 // The clicked anchor, through shadow roots where the browser exposes them.
 function anchor(e){
  var p=(e.composedPath&&e.composedPath())||[];
@@ -316,7 +319,7 @@ func (a *App) openAppWindow(id string) {
 	extLinks := externalLinkJS(a.serverOrigin())
 	target := a.absURL(href)
 	var toApp sync.Once
-	win.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
+	win.OnWindowEvent(navigationCompleted, func(*application.WindowEvent) {
 		toApp.Do(func() { win.SetURL(target) })
 		win.ExecJS(appWindowChromeJS) // desktop-app feel: no NC header inside the window
 		win.ExecJS(nudge)

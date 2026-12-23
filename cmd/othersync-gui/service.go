@@ -3250,6 +3250,7 @@ func (a *App) buildTrayMenu() *application.Menu {
 		m.Add("Quit " + brand.Current.Name).OnClick(func(*application.Context) { a.quit("tray menu") })
 		return m
 	}
+	a.addOpenFlyoutItem(m)
 	m.Add("Sync now").OnClick(func(*application.Context) { a.SyncNow() })
 
 	ps := a.PauseInfo()
@@ -6621,7 +6622,7 @@ func (a *App) SetIgnore(patterns []string) {
 func (a *App) AutostartSupported() bool { return autostart.Supported() }
 func (a *App) AutostartEnabled() bool   { ok, _ := autostart.Enabled(); return ok }
 func (a *App) SetAutostart(on bool) string {
-	exe, err := os.Executable()
+	exe, err := launchPath()
 	if err != nil {
 		return err.Error()
 	}
