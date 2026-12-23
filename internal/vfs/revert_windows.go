@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"github.com/otherworld-dev/othersync/internal/cfapi"
@@ -69,9 +70,9 @@ type RevertPlan struct {
 	// sync will re-download after the switch. Shown to the user before
 	// confirming. Ignored and Unsynced stubs are not in it.
 	DownloadBytes int64
-	// Unread counts folders that couldn't be listed: what is in them is
-	// unknown, so the plan may not be complete.
-	Unread int
+	// Unread are folders that couldn't be listed: what is in them is unknown,
+	// so the plan may not be complete.
+	Unread []string
 }
 
 // RevertResult is what Run actually did.
@@ -100,7 +101,11 @@ func ScanRevert(localDir string, fate func(rel string) StubFate) (RevertPlan, er
 				return err
 			}
 			if d != nil && d.IsDir() {
-				plan.Unread++
+				rel, rerr := filepath.Rel(localDir, path)
+				if rerr != nil {
+					rel = path
+				}
+				plan.Unread = append(plan.Unread, filepath.ToSlash(rel))
 				return fs.SkipDir
 			}
 			return nil
@@ -148,6 +153,12 @@ func ScanRevert(localDir string, fate func(rel string) StubFate) (RevertPlan, er
 // Total is how many entries Run works through.
 func (p RevertPlan) Total() int {
 	return len(p.Hydrated) + len(p.Dehydrated) + len(p.Ignored) + len(p.Unsynced)
+}
+
+// Left is everything in the plan and what it couldn't look into. After a Run, a
+// new scan's Left is what is still in the way.
+func (p RevertPlan) Left() []string {
+	return slices.Concat(p.Hydrated, p.Dehydrated, p.Ignored, p.Unsynced, p.Unread)
 }
 
 // Run executes the plan: revert hydrated, delete every stub. progress gets

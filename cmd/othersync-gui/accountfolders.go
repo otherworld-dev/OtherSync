@@ -137,14 +137,22 @@ func activeAccountFolders(d config.Dirs, st account.Store, exclude string, modeO
 // folderClash returns a message if dir is, sits inside, or contains a folder
 // in others; "" if it is free.
 func folderClash(dir string, others []accountFolder) string {
-	dir = filepath.Clean(dir)
-	for _, o := range others {
-		if pathWithin(dir, o.Dir) || pathWithin(o.Dir, dir) {
-			return fmt.Sprintf("%s is already used by your %s account (%s). "+
-				"Each account needs its own folder, so choose one outside it.", dir, o.Account, o.Dir)
-		}
+	if o, found := overlapping(dir, others); found {
+		return fmt.Sprintf("%s is already used by your %s account (%s). "+
+			"Each account needs its own folder, so choose one outside it.", filepath.Clean(dir), o.Account, o.Dir)
 	}
 	return ""
+}
+
+// overlapping finds the first folder in others that dir is, sits inside or
+// contains.
+func overlapping(dir string, others []accountFolder) (accountFolder, bool) {
+	for _, o := range others {
+		if pathWithin(dir, o.Dir) || pathWithin(o.Dir, dir) {
+			return o, true
+		}
+	}
+	return accountFolder{}, false
 }
 
 // suggestAttempts bounds the numbered candidates suggestAccountFolder tries.
@@ -272,7 +280,24 @@ func (a *App) syncClashFor(accountID, dir string) string {
 	if !ok {
 		return ""
 	}
-	return folderClash(dir, append(activeAccountFolders(d, st, accountID, a.modeOf), a.leftVirtualRoots(d, st, accountID)...))
+	if msg := folderClash(dir, activeAccountFolders(d, st, accountID, a.modeOf)); msg != "" {
+		return msg
+	}
+	// The other account can't finish while this one syncs in its folder, and
+	// this one can't sync there until it has, so say whose turn it is. The same
+	// folder is named from the other side (giveUpRoot).
+	if o, found := overlapping(dir, a.leftVirtualRoots(d, st, accountID)); found {
+		return fmt.Sprintf("%s still holds virtual files of your %s account, which is changing to live files. "+
+			"Remove this folder here first, or choose another one, and keep its files. The other account can then finish.", o.Dir, o.Account)
+	}
+	return ""
+}
+
+// liveEngine is what prepareLivePairs needs of an engine.
+type liveEngine interface {
+	RestoreRememberedPairs() []config.SyncPair
+	Pairs() ([]config.SyncPair, error)
+	heldReasoner
 }
 
 // prepareLivePairs readies an account's live sync pairs before its engine
@@ -280,31 +305,28 @@ func (a *App) syncClashFor(accountID, dir string) string {
 // another account is syncing is gated rather than synced (the #11 state, where
 // each account would upload the other's files), as is one that still holds
 // virtual files. The gate is asked again whenever watchers start, so a held
-// folder resumes once the reason is gone. Returns the pairs to run.
-func (a *App) prepareLivePairs(eng *agent.Engine) []config.SyncPair {
+// folder resumes once the reason is gone. Returns every pair, held ones too:
+// the engine asks the gate itself once it is up, and a reason that went before
+// then would otherwise leave its folder unwatched until the next start.
+func (a *App) prepareLivePairs(eng liveEngine, ac account.Account) []config.SyncPair {
 	eng.RestoreRememberedPairs()
 	pairs, _ := eng.Pairs()
-	var run []config.SyncPair
 	for _, p := range pairs {
-		if why := eng.HeldReason(p.LocalDir); why != "" {
-			if a.syncClashFor(eng.Account.ID, p.LocalDir) != "" {
-				a.warnFolderClash(eng, p.LocalDir, why)
-			}
-			continue
+		if why := eng.HeldReason(p.LocalDir); why != "" && a.syncClashFor(ac.ID, p.LocalDir) != "" {
+			a.warnFolderClash(ac, p.LocalDir, why)
 		}
-		run = append(run, p)
 	}
-	return run
+	return pairs
 }
 
 // warnFolderClash reports a folder that is not synced or mounted because
 // another account uses it. It runs on every start while the clash lasts, so
 // the user is not left with a folder that has silently stopped.
-func (a *App) warnFolderClash(eng *agent.Engine, dir, why string) {
-	slog.Warn("not syncing a folder another account uses", "account", eng.Account.LoginName, "dir", dir, "why", why)
+func (a *App) warnFolderClash(ac account.Account, dir, why string) {
+	slog.Warn("not syncing a folder another account uses", "account", ac.LoginName, "dir", dir, "why", why)
 	a.toastAccount(fmt.Sprintf(
 		"Not syncing %s for %s: another account uses the same folder. Choose a different folder for one of them in Settings.",
-		dir, accountLabel(eng.Account)))
+		dir, accountLabel(ac)))
 }
 
 // warnNoFolder reports an account that could not be given a folder to mount

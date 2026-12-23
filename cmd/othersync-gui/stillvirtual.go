@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/otherworld-dev/othersync/internal/account"
 	"github.com/otherworld-dev/othersync/internal/cfapi"
@@ -162,6 +163,25 @@ func (a *App) finishLeavingVirtual(id string) {
 	}()
 }
 
+// stopFinish stops an account's finishing job and waits until it has let go of
+// the folder, which it may be about to register again. False if it didn't in
+// time: the root must then be left as it is. The caller holds engineMu.
+func (a *App) stopFinish(id string) bool {
+	j := a.jobOf(id)
+	if j == nil || j.kind != jobFinish {
+		return true
+	}
+	j.cancel()
+	select {
+	case <-j.ended:
+		return true
+	case <-time.After(stopFoldersTimeout):
+		return false
+	}
+}
+
+const msgStillFinishing = "This account's files are still being turned back into normal files. Try again in a minute."
+
 // giveUpRoot turns what is left in root into normal files, unregisters it, and
 // only then forgets it, which lets its folders sync. Every error is a sentence
 // for the user and leaves the folders held.
@@ -174,8 +194,8 @@ func (a *App) giveUpRoot(ctx context.Context, job *switchJob, id, root string) e
 	if _, ok := claimedFoldersStrict(d, st); !ok {
 		return unreadable // can't tell whether another account syncs it
 	}
-	if msg := folderClash(root, activeAccountFolders(d, st, id, a.modeOf)); msg != "" {
-		return errors.New(msg)
+	if o, found := overlapping(root, activeAccountFolders(d, st, id, a.modeOf)); found {
+		return fmt.Errorf("Your %s account uses %s, which overlaps it. Remove that folder from that account first (keep its files), or choose another one there, then try again.", o.Account, o.Dir)
 	}
 	if err := a.markLeavingVirtual(id); err != nil {
 		return unreadable
@@ -188,7 +208,15 @@ func (a *App) giveUpRoot(ctx context.Context, job *switchJob, id, root string) e
 		return err
 	}
 
-	a.engineMu.Lock()
+	// Whoever stops this job holds the lock and waits for it to end, so it must
+	// not wait for the lock in turn.
+	for !a.engineMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 	defer a.engineMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -228,10 +256,12 @@ func (a *App) convertBack(ctx context.Context, id, root string, progress func(do
 		}
 		return errors.New("The folder isn't there. Connect the drive it is on and try again.")
 	}
-	left := func(p vfs.RevertPlan) int { return p.Total() + p.Unread }
 	plan, err := vfs.ScanRevert(root, nil)
-	if err == nil && left(plan) == 0 && !cfapi.ShellSyncRootRegistered(root) {
+	if err == nil && len(plan.Left()) == 0 && !cfapi.ShellSyncRootRegistered(root) {
 		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err() // the scan can take a while; don't register it again now
 	}
 	exe, _ := os.Executable()
 	key, err := cfapi.MountStream(root, sidebarLabelFor(account.Account{ID: id}), exe,
@@ -245,20 +275,38 @@ func (a *App) convertBack(ctx context.Context, id, root string, progress func(do
 		return errors.New("Windows couldn't open it as a virtual folder. If another sync app uses it, stop that first, then try again.")
 	}
 	defer cfapi.Disconnect(root, key)
-	if plan, err = vfs.ScanRevert(root, nil); err == nil {
+	// Twice, since a file opened during the first pass is skipped by it.
+	for pass := 0; pass < 2; pass++ {
+		if plan, err = vfs.ScanRevert(root, nil); err != nil || plan.Total() == 0 {
+			break
+		}
 		res := plan.Run(ctx, root, progress)
-		slog.Info("turned the rest of a virtual folder back", "root", root, "reverted", res.Reverted, "stubsDeleted", res.Deleted, "failed", res.Failed)
+		slog.Info("turned the rest of a virtual folder back", "root", root, "reverted", res.Reverted, "stubsDeleted", res.Deleted, "skipped", res.Skipped, "failed", res.Failed)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+	}
+	if err == nil {
 		plan, err = vfs.ScanRevert(root, nil)
 	}
 	if err != nil {
 		slog.Warn("could not read the virtual folder", "root", root, "err", err)
 		return errors.New("The folder couldn't be read. Try again.")
 	}
-	if n := left(plan); n > 0 {
-		return fmt.Errorf("%s of its files or folders couldn't be changed. Close any programs using them and try again.", thousands(n))
+	if left := plan.Left(); len(left) > 0 {
+		return errors.New(leftMessage(left))
 	}
 	return nil
+}
+
+// leftMessage says what couldn't be turned back, naming the first two.
+func leftMessage(left []string) string {
+	names := left[0]
+	switch n := len(left); {
+	case n == 2:
+		names += " and " + left[1]
+	case n > 2:
+		names += ", " + left[1] + " and " + thousands(n-2) + " more"
+	}
+	return "These couldn't be changed: " + names + ". Close any programs using them and try again."
 }

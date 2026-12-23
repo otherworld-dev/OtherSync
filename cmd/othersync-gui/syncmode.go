@@ -97,7 +97,12 @@ func (a *App) readyFolders(eng *agent.Engine) []config.SyncPair {
 	mode, err := a.modeOf(id)
 	switch planStart(mode, err, cfapi.Supported()) {
 	case startVirtual:
-		a.cancelJob(id, jobFinish)
+		if !a.stopFinish(id) {
+			a.refuseMount(id, msgStillFinishing)
+			slog.Warn("not mounting: the folder is still being turned back", "account", id)
+			a.toastAccount(forAccount(id, "Not syncing yet. "+msgStillFinishing))
+			return nil
+		}
 		// Virtual files are exclusive: the Cloud Files provider owns the
 		// files, so live pairs over the same tree would fight the watcher.
 		// A whole-account pair says where the root is, so that is recorded
@@ -117,7 +122,7 @@ func (a *App) readyFolders(eng *agent.Engine) []config.SyncPair {
 		return nil
 	case startLive:
 		a.finishLeavingVirtual(id)
-		pairs := a.prepareLivePairs(eng)
+		pairs := a.prepareLivePairs(eng, eng.Account)
 		a.cleanupStatusRoots(eng) // live pairs carry badges, never a sync root
 		return pairs
 	}

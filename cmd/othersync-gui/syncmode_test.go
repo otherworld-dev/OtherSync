@@ -652,6 +652,97 @@ func TestRootIsGivenUpBeforeItsFoldersSync(t *testing.T) {
 	}
 }
 
+// A folder held at the start of its account is still handed to the engine: the
+// reason can go before the engine is up, and then nobody else would start it.
+type fakeLiveEngine struct {
+	pairs []config.SyncPair
+	held  func(string) string
+}
+
+func (e fakeLiveEngine) RestoreRememberedPairs() []config.SyncPair { return nil }
+func (e fakeLiveEngine) Pairs() ([]config.SyncPair, error)         { return e.pairs, nil }
+func (e fakeLiveEngine) HeldReason(dir string) string              { return e.held(dir) }
+
+func TestAHeldFolderIsHandedToTheEngine(t *testing.T) {
+	r := newModeRig(t)
+	root := filepath.Join(r.home, "bob")
+	r.leaving(t, "b", "live", root)
+	eng := fakeLiveEngine{[]config.SyncPair{{LocalDir: root}}, func(dir string) string { return r.holdFolder("b", dir) }}
+	if eng.HeldReason(root) == "" {
+		t.Fatal("it isn't held")
+	}
+	if got := r.prepareLivePairs(eng, account.Account{ID: "b"}); len(got) != 1 {
+		t.Fatalf("handed over %v", got)
+	}
+}
+
+// Signing out while a root is being given up waits until the job has let go of
+// the folder: it may be about to register it again.
+func TestStoppingTheFinishingJobWaitsForIt(t *testing.T) {
+	r := newModeRig(t)
+	root := filepath.Join(r.home, "bob")
+	r.leaving(t, "b", "live", root)
+	connected := make(chan struct{})
+	r.convert = func(ctx context.Context) error {
+		close(connected)
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond) // the file it is on
+		r.rooted[root] = true
+		return nil // it finished: giving the root up is next, and must not wait for the lock
+	}
+	r.engineMu.Lock() // as signing out does
+	defer r.engineMu.Unlock()
+	r.finishLeavingVirtual("b")
+	<-connected
+	start := time.Now()
+	if !r.stopFinish("b") {
+		t.Fatal("it didn't stop")
+	}
+	if took := time.Since(start); took < 50*time.Millisecond || took > 10*time.Second {
+		t.Errorf("waited %v", took)
+	}
+	if r.jobOf("b") != nil {
+		t.Error("it still runs")
+	}
+	if s, _ := r.folderState(t, "b"); s.OnDemandRoot != root {
+		t.Error("it gave the root up after being stopped")
+	}
+	if !r.stopFinish("b") || !r.stopFinish("a") {
+		t.Error("nothing to stop, but it says it couldn't")
+	}
+}
+
+// Two accounts whose folders overlap hold each other back. Each says which
+// folder has to go first, and it is the same one.
+func TestOverlappingAccountsSayWhoGoesFirst(t *testing.T) {
+	r := newModeRig(t)
+	root := filepath.Join(r.home, "bob")
+	inside := filepath.Join(root, "amy")
+	r.leaving(t, "b", "live", root)
+	_ = r.d.WithAccount("a").SavePairs([]config.SyncPair{{LocalDir: inside, RemoteRoot: "x"}})
+	r.finish("b")
+	mine := r.holdFolder("b", root)
+	if !strings.Contains(mine, "amy on one.example.com") || !strings.Contains(mine, inside) || !strings.Contains(mine, "first") {
+		t.Errorf("b: %q", mine)
+	}
+	theirs := r.holdFolder("a", inside)
+	if !strings.Contains(theirs, "bob on two.example.com") || !strings.Contains(theirs, "Remove this folder here first") {
+		t.Errorf("a: %q", theirs)
+	}
+}
+
+func TestLeftMessageNamesTheFirstTwo(t *testing.T) {
+	for want, left := range map[string][]string{
+		"changed: a.txt. ":                     {"a.txt"},
+		"changed: a.txt and b/c.txt. ":         {"a.txt", "b/c.txt"},
+		"changed: a.txt, b/c.txt and 2 more. ": {"a.txt", "b/c.txt", "d", "e"},
+	} {
+		if got := leftMessage(left); !strings.Contains(got, want) {
+			t.Errorf("%q, want %q in it", got, want)
+		}
+	}
+}
+
 // While a root is being given up, nothing moves the account elsewhere: the
 // record of it is what holds the folders.
 func TestNoFolderChangeWhileARootIsGivenUp(t *testing.T) {
@@ -724,7 +815,7 @@ func TestRootNotGivenUpStaysHeld(t *testing.T) {
 			func(r *modeRig, root string) {
 				_ = r.d.WithAccount("a").SavePairs([]config.SyncPair{{LocalDir: filepath.Join(root, "x"), RemoteRoot: "x"}})
 			},
-			func(r *modeRig, _ string) { _ = r.d.WithAccount("a").SavePairs(nil) }, "already used by"},
+			func(r *modeRig, _ string) { _ = r.d.WithAccount("a").SavePairs(nil) }, "first (keep"},
 		{"the other account's setup is unreadable",
 			func(r *modeRig, _ string) { _ = os.WriteFile(r.d.WithAccount("a").PairsFile(), []byte("{"), 0o600) },
 			func(r *modeRig, _ string) { _ = r.d.WithAccount("a").SavePairs(nil) }, "couldn't be read"},

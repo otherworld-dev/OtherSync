@@ -701,7 +701,7 @@ func (a *App) mountSecondaryOnDemand(eng *agent.Engine) {
 	}
 	if msg := a.syncClashFor(eng.Account.ID, root); msg != "" {
 		a.refuseMount(eng.Account.ID, msg)
-		a.warnFolderClash(eng, root, msg)
+		a.warnFolderClash(eng.Account, root, msg)
 		return
 	}
 	if eng.StoredBaseDir() == "" {
@@ -1347,7 +1347,7 @@ func (a *App) mountAccountOnDemand() {
 	// one folder and see each other's files as their own (GitHub #11).
 	if msg := a.syncClashFor(a.eng.Account.ID, dir); msg != "" {
 		a.refuseMount(id, msg)
-		a.warnFolderClash(a.eng, dir, msg)
+		a.warnFolderClash(a.eng.Account, dir, msg)
 		return
 	}
 	// Record the folder, so the account mounts the same one every time rather
@@ -5385,10 +5385,12 @@ func signOutRoute(st *account.Store, shownID, acct string) (target string, shown
 // touches the shown account's engine, mounts or data.
 func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
 	a.cancelJob(id, jobScan)
-	a.cancelJob(id, jobFinish)
 	// Its sync state would be cleared from under a running engine.
 	if id == a.shownID() {
 		return "that account is shown — it can't be signed out on its own"
+	}
+	if !a.stopFinish(id) {
+		return msgStillFinishing
 	}
 	// Its virtual-files root goes with it: left registered, it stays in the
 	// Explorer sidebar pointing at a folder nothing syncs (GitHub #10).
@@ -5480,7 +5482,9 @@ func (a *App) SignOut(acct string, clearData bool) string {
 	if !shown {
 		return a.signOutOther(d, target, clearData)
 	}
-	a.cancelJob(target, jobFinish)
+	if !a.stopFinish(target) {
+		return msgStillFinishing
+	}
 	// Unmount only the account signing out; the others keep their roots
 	// registered (unmounting them too flattened their folders, GitHub #11).
 	if target != "" {
