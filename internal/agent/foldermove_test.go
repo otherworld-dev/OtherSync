@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -155,13 +156,8 @@ func (r *moveRig) rename(from, to string) {
 }
 
 // watched makes the pair look watched, as when the app runs: held folders are
-// asked about again through the returned channel. Unless the test set its own
-// wait, it is too long to run out on a slow machine.
+// asked about again through the returned channel.
 func (r *moveRig) watched() chan string {
-	if old := folderWait; old == 30*time.Second {
-		folderWait = time.Hour
-		r.t.Cleanup(func() { folderWait = old })
-	}
 	ch, done := make(chan string, 64), make(chan struct{})
 	r.e.watchMu.Lock()
 	r.e.nudges = map[string]chan string{r.pk: ch}
@@ -603,169 +599,289 @@ func TestOnlyTheCapitalsChange(t *testing.T) {
 	r.wantSettled()
 }
 
-// Refused, it is left alone: deleting the old name could delete the folder.
-func TestARefusedChangeOfCapitalsDeletesNothing(t *testing.T) {
-	r := newMoveRig(t, 60, nil)
-	r.f.onMOVE = func(string, string) (int, bool) { return 403, false }
-	r.rename("Big", "BIG")
-	r.quick("Big", "BIG")
-	r.full()
-	r.full()
-	if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
-		t.Fatal(err)
-	}
-	r.wantNoTraffic()
-	r.wantTree("Big", "BIG", 60)
-}
-
-// The two halves come in different batches, new files still arriving.
-func TestABigFolderSeenInTwoHalves(t *testing.T) {
+// Refused for good, the folder goes on under the name the server has: edits go
+// both ways, nothing is deleted, and "Can't sync" says so.
+func TestARefusedChangeOfCapitalsKeepsSyncing(t *testing.T) {
 	const n = 60
-	r := newMoveRig(t, n, nil)
-	r.watched()
-	aside := filepath.Join(t.TempDir(), "aside")
-	if err := os.Rename(r.abs("Big"), aside); err != nil {
-		t.Skip("cannot move between the temp folders:", err)
-	}
-	r.quick("Big")
-	writeLocal(t, r.p.LocalDir, "Other/new.txt", "unrelated")
-	r.quick("Other/new.txt")
-	if r.f.putBody("Other/new.txt") != "unrelated" {
-		t.Error("an unrelated file waited for the folder")
-	}
-	if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
-		t.Fatal(err)
-	}
-	if d := r.f.deletePaths(); len(d) > 0 {
-		t.Fatalf("deleted %v before the other half was seen", d)
-	}
-
-	// Half of it is there.
-	copyPart(t, aside, r.abs("Moved"), func(i int) bool { return i%2 == 0 })
-	r.quick("Moved")
-	r.full() // a watcher overflow makes the next pass a full one
-	if d := r.f.deletePaths(); len(d) > 0 || r.f.moveCount() > 0 {
-		t.Fatalf("deleted %v, %d MOVEs while the folder was being filled", d, r.f.moveCount())
-	}
-	if _, ok := r.f.node("Moved"); ok {
-		t.Fatal("the half-filled folder was created on the server, where the MOVE needs the name free")
-	}
-	copyPart(t, aside, r.abs("Moved"), func(i int) bool { return i%2 == 1 })
-	h, _ := r.e.folderHold(r.pk, "Big")
-	h.lastLook = time.Time{}
-	r.e.setFolderHold(r.pk, "Big", h)
-	r.quick(bigFile("Moved", 1))
-	r.wantMoves("Big -> Moved")
-	r.wantTree("Moved", "Big", n)
-	r.wantSettled()
-}
-
-// copyPart copies the chosen top-level half (even files) or sub (odd ones),
-// keeping modified times as a file manager does.
-func copyPart(t *testing.T, from, to string, want func(i int) bool) {
-	t.Helper()
-	err := filepath.WalkDir(from, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		var i int
-		if _, err := fmt.Sscanf(d.Name(), "f%03d.txt", &i); err != nil || !want(i) {
-			return err
-		}
-		rel, _ := filepath.Rel(from, p)
-		dst := filepath.Join(to, rel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(dst, b, 0o644); err != nil {
-			return err
-		}
-		fi, err := d.Info()
-		if err != nil {
-			return err
-		}
-		return os.Chtimes(dst, fi.ModTime(), fi.ModTime())
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A real deletion goes through once, after the wait, asked for by itself.
-func TestABigDeletionWaitsAndThenGoes(t *testing.T) {
-	old := folderWait
-	folderWait = 50 * time.Millisecond
-	defer func() { folderWait = old }()
-	r := newMoveRig(t, 60, nil)
-	ch := r.watched()
-	if err := os.RemoveAll(r.abs("Big")); err != nil {
-		t.Fatal(err)
-	}
-	r.quick("Big")
-	if d := r.f.deletePaths(); len(d) > 0 {
-		t.Fatalf("deleted %v without waiting", d)
-	}
-	select {
-	case p := <-ch:
-		if p != r.abs("Big") {
-			t.Fatalf("asked about %s", p)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("nobody asked about the folder again")
-	}
-	if s := r.quick("Big"); s.DelRemote != 1 {
-		t.Errorf("stats %+v", s)
-	}
-	if _, ok := r.f.node("Big"); ok {
-		t.Error("the folder is still on the server")
-	}
-	r.wantSettled()
-}
-
-// The app is closed during the wait. Nothing was saved, and nothing is lost.
-func TestARestartDuringTheWaitLosesNothing(t *testing.T) {
-	for _, moved := range []bool{true, false} {
-		t.Run(fmt.Sprintf("moved=%v", moved), func(t *testing.T) {
-			r := newMoveRig(t, 60, nil)
+	for _, pass := range []string{"quick", "full"} {
+		t.Run(pass, func(t *testing.T) {
+			r := newMoveRig(t, n, nil)
+			if !sameOnDisk(r.abs("Big"), r.abs("BIG")) {
+				t.Skip("this disk keeps the two names apart")
+			}
 			r.watched()
-			aside := filepath.Join(t.TempDir(), "aside")
-			if err := os.Rename(r.abs("Big"), aside); err != nil {
-				t.Skip("cannot move between the temp folders:", err)
-			}
-			r.quick("Big")
-			if moved {
-				if err := os.Rename(aside, r.abs("Moved")); err != nil {
-					t.Fatal(err)
+			r.f.onMOVE = func(string, string) (int, bool) { return 403, false }
+			r.rename("Big", "BIG")
+			look := func(rels ...string) {
+				if pass == "quick" {
+					r.quick(rels...)
+				} else {
+					r.full()
 				}
 			}
-			r.e.folderMu.Lock()
-			r.e.folderHolds = nil // a new process
-			r.e.folderMu.Unlock()
+			look("Big", "BIG")
+			writeLocal(t, r.p.LocalDir, bigFile("BIG", 0), "edited here")
+			writeLocal(t, r.p.LocalDir, "BIG/new/x.txt", "new here")
+			if err := os.Remove(r.abs(bigFile("BIG", 4))); err != nil {
+				t.Fatal(err)
+			}
+			look(bigFile("BIG", 0), "BIG/new", "BIG/new/x.txt", bigFile("BIG", 4))
+			r.f.setNode(bigFile("Big", 1), davNode{etag: "t2", body: "edited there", fileid: "b1"})
+			r.touchServer("Big/sub", "Big", "")
+			r.onePass("poll")
 			r.full()
-			if moved {
-				r.wantMoves("Big -> Moved")
-				r.wantTree("Moved", "Big", 60)
-			} else {
-				if d := r.f.deletePaths(); len(d) > 0 {
-					t.Fatalf("deleted %v without waiting again", d)
-				}
-				r.expire("Big")
-				r.quick("Big")
-				if _, ok := r.f.node("Big"); ok {
-					t.Error("the deletion was lost")
-				}
+			if r.e.folderRetrying(r.pk) {
+				t.Error("every poll is a full pass while the server refuses")
+			}
+			if got := r.f.putBody(bigFile("Big", 0)); got != "edited here" {
+				t.Errorf("the edit on the server: %q", got)
+			}
+			if got := r.f.putBody("Big/new/x.txt"); got != "new here" {
+				t.Errorf("the new file on the server: %q", got)
+			}
+			if b, _ := os.ReadFile(r.abs(bigFile("BIG", 1))); string(b) != "edited there" {
+				t.Errorf("their edit here: %q", b)
+			}
+			if got := r.f.deletePaths(); !reflect.DeepEqual(got, []string{bigFile("Big", 4)}) {
+				t.Errorf("deleted %v", got)
+			}
+			if got := dirNames(t, r.p.LocalDir); got != "BIG Other" {
+				t.Errorf("folders here: %s", got)
+			}
+			var shown bool
+			for _, b := range r.e.BlockedFiles() {
+				shown = shown || b.Path == "BIG"
+			}
+			if !shown {
+				t.Error("nothing says that the server refuses the name")
+			}
+			if r.f.moveCount() != 1 {
+				t.Errorf("%d MOVEs, want no more until the next try", r.f.moveCount())
+			}
+			// The server takes it after all.
+			r.f.onMOVE = nil
+			r.expire("Big")
+			r.full()
+			r.wantMoves("Big -> BIG")
+			for _, b := range r.e.BlockedFiles() {
+				t.Errorf("still shown: %+v", b)
 			}
 			r.wantSettled()
 		})
 	}
 }
 
-// Back where it was before the wait is over: nothing happened.
-func TestAFolderThatComesBack(t *testing.T) {
+// Locked for a moment, it is tried again and then goes through.
+func TestAChangeOfCapitalsIsTriedAgain(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	ch := r.watched()
+	old := folderRetry
+	folderRetry = 20 * time.Millisecond
+	defer func() { folderRetry = old }()
+	r.f.onMOVE = func(string, string) (int, bool) { return 423, false }
+	r.rename("Big", "BIG")
+	r.quick("Big", "BIG")
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatal("nobody asked about the folder again")
+	}
+	r.f.onMOVE = nil
+	r.expire("Big")
+	r.quick("Big", "BIG")
+	r.wantMoves("Big -> BIG")
+	r.wantTree("BIG", "Big", 60)
+	r.wantNoTraffic()
+	r.wantSettled()
+}
+
+func (r *moveRig) touchServer(dirs ...string) {
+	for _, d := range dirs {
+		node, _ := r.f.node(d)
+		node.etag += "x"
+		r.f.setNode(d, node)
+	}
+}
+
+// Someone else works in the folder while its MOVE waits for another try. Their
+// work arrives once it is through, and isn't written over later.
+func TestServerChangesWhileAMoveWaits(t *testing.T) {
+	for _, pass := range []string{"poll", "full"} {
+		t.Run(pass, func(t *testing.T) {
+			r := newMoveRig(t, 60, nil)
+			r.watched()
+			r.f.onMOVE = func(string, string) (int, bool) { return 423, false }
+			r.rename("Big", "Moved")
+			r.quick("Big", "Moved")
+			r.f.setNode(bigFile("Big", 1), davNode{etag: "t2", body: "their edit", fileid: "b1"})
+			r.f.setNode("Big/sub/theirs.txt", davNode{etag: "t3", body: "theirs", fileid: "th"})
+			r.f.setNode("Big/new", davNode{isDir: true, etag: "t4", fileid: "nd"})
+			r.f.setNode("Big/new/deep.txt", davNode{etag: "t5", body: "deep", fileid: "nf"})
+			r.touchServer("Big/sub", "Big", "")
+			r.onePass(pass)
+			r.onePass(pass)
+			r.f.onMOVE = nil
+			r.expire("Big")
+			r.quick("Big", "Moved")
+			r.onePass("poll")
+			for rel, want := range map[string]string{bigFile("Moved", 1): "their edit", "Moved/sub/theirs.txt": "theirs", "Moved/new/deep.txt": "deep"} {
+				if b, err := os.ReadFile(r.abs(rel)); err != nil || string(b) != want {
+					t.Errorf("%s here: %q, %v", rel, b, err)
+				}
+			}
+			r.wantNoTraffic()
+			r.wantSettled()
+		})
+	}
+}
+
+// Every file of an archive carries the same time. The next version of a package
+// has the names and sizes of the last one, but it is not the last one moved.
+func TestAnotherVersionIsNotTheOldOneMoved(t *testing.T) {
+	when := time.Date(1985, 10, 26, 8, 15, 0, 0, time.UTC)
+	for _, same := range []int{0, 20} { // files that didn't change between the versions
+		t.Run(fmt.Sprint(same, " the same"), func(t *testing.T) {
+			r := newMoveRig(t, 4, nil)
+			unpack := func(version string) {
+				files := map[string]string{"index.js": "code " + version, "package.json": "version " + version}
+				for i := 0; i < same; i++ {
+					files[fmt.Sprintf("lib/f%02d.js", i)] = fmt.Sprint("unchanged ", i)
+				}
+				for f, body := range files {
+					if len(files) > 2 && f == "index.js" {
+						continue // one changed file in 21 still leaves it one folder
+					}
+					rel := "lib-" + version + "/" + f
+					writeLocal(t, r.p.LocalDir, rel, body)
+					if err := os.Chtimes(r.abs(rel), when, when); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			unpack("1.0.1")
+			r.full()
+			r.full()
+			if err := os.RemoveAll(r.abs("lib-1.0.1")); err != nil {
+				t.Fatal(err)
+			}
+			unpack("1.0.2")
+			r.quick("lib-1.0.1", "lib-1.0.2")
+			r.full()
+			if node, _ := r.f.node("lib-1.0.2/package.json"); node.body != "version 1.0.2" {
+				t.Errorf("the server has %q", node.body)
+			}
+			if _, old := r.f.node("lib-1.0.1"); old {
+				t.Error("the old version is still on the server")
+			}
+			if moved := reflect.DeepEqual(r.f.moveLog(), []string{"lib-1.0.1 -> lib-1.0.2"}); moved != (same > 0) {
+				t.Errorf("MOVEs %v", r.f.moveLog())
+			}
+			r.wantSettled()
+		})
+	}
+}
+
+// The app stops between the MOVE and the upload of a file that only looked the
+// same. The next start still knows it has to go.
+func TestAChangedFileIsSentAfterARestart(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	when := time.Unix(499162500, 0)
+	rows, err := r.st.LoadBaseline(r.pk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var set []engine.BaselineState
+	for i := 0; i < 60; i++ {
+		b := rows[bigFile("Big", i)]
+		b.LocalMTimeNanos = when.UnixNano()
+		set = append(set, b)
+		if err := os.Chtimes(r.abs(b.Path), when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.st.UpsertBaselineBatch(r.pk, set); err != nil {
+		t.Fatal(err)
+	}
+	r.rename("Big", "Moved")
+	writeLocal(t, r.p.LocalDir, bigFile("Moved", 0), "gib 0")
+	if err := os.Chtimes(r.abs(bigFile("Moved", 0)), when, when); err != nil {
+		t.Fatal(err)
+	}
+	r.f.failPUT = func(string) int { return 507 }
+	r.quick("Big", "Moved")
+	r.wantMoves("Big -> Moved")
+	r.e.folderMu.Lock()
+	r.e.folderHolds = nil // a new process
+	r.e.folderMu.Unlock()
+	r.f.failPUT = nil
+	r.full()
+	if node, _ := r.f.node(bigFile("Moved", 0)); node.body != "gib 0" {
+		t.Errorf("the server has %q", node.body)
+	}
+	r.wantSettled()
+}
+
+// The folder goes file by file, and in it is one that isn't synced here. The
+// server has the only copy of that: it stays, and so does the folder around it.
+func TestARefusedMoveKeepsWhatIsNotSynced(t *testing.T) {
+	r := newMoveRig(t, 60, map[string]davNode{
+		"Big/keep":       {isDir: true, etag: "k", fileid: "k"},
+		"Big/keep/a.txt": {etag: "ka", body: "only there", fileid: "ka"},
+	}, "Big/keep")
+	r.f.onMOVE = func(from, _ string) (int, bool) {
+		if from == "Big" {
+			return 403, false
+		}
+		return 0, true
+	}
+	r.rename("Big", "Moved")
+	r.quick("Big", "Moved")
+	for i := 0; i < 3; i++ {
+		r.e.folderMu.Lock()
+		r.e.folderHolds = nil // a new process each time
+		r.e.folderMu.Unlock()
+		r.full()
+	}
+	if node, _ := r.f.node("Big/keep/a.txt"); node.body != "only there" {
+		t.Error("the folder that isn't synced was deleted")
+	}
+	for i := 0; i < 60; i++ {
+		if _, ok := r.f.node(bigFile("Moved", i)); !ok {
+			t.Fatalf("%s did not arrive", bigFile("Moved", i))
+		}
+		if _, ok := r.f.node(bigFile("Big", i)); ok {
+			t.Fatalf("%s is still there", bigFile("Big", i))
+		}
+	}
+	r.wantSettled()
+}
+
+// A folder is deleted here while someone edits a file in it. The edit comes back
+// down; deleting the folder in the same pass took it away again.
+func TestAFolderWithAnEditInItIsNotDeleted(t *testing.T) {
+	r := newMoveRig(t, 40, nil)
+	if err := os.RemoveAll(r.abs("Big")); err != nil {
+		t.Fatal(err)
+	}
+	r.f.setNode(bigFile("Big", 1), davNode{etag: "t2", body: "their edit", fileid: "b1"})
+	r.touchServer("Big/sub", "Big", "")
+	r.full()
+	r.touchServer("Big/sub", "Big", "") // the deletions give them new etags
+	r.full()
+	if node, _ := r.f.node(bigFile("Big", 1)); node.body != "their edit" {
+		t.Errorf("the server has %q", node.body)
+	}
+	if b, _ := os.ReadFile(r.abs(bigFile("Big", 1))); string(b) != "their edit" {
+		t.Errorf("here: %q", b)
+	}
+	if _, ok := r.f.node(bigFile("Big", 3)); ok {
+		t.Error("a deleted file is still on the server")
+	}
+	r.wantSettled()
+}
+
+// The two halves come in different batches: deleted, and sent again.
+func TestAMoveInTwoBatchesIsDeletedAndSent(t *testing.T) {
 	r := newMoveRig(t, 60, nil)
 	r.watched()
 	aside := filepath.Join(t.TempDir(), "aside")
@@ -773,39 +889,155 @@ func TestAFolderThatComesBack(t *testing.T) {
 		t.Skip("cannot move between the temp folders:", err)
 	}
 	r.quick("Big")
-	if err := os.Rename(aside, r.abs("Big")); err != nil {
+	if d := r.f.deletePaths(); !reflect.DeepEqual(d, []string{"Big"}) {
+		t.Fatalf("deleted %v, want Big at once", d)
+	}
+	if err := os.Rename(aside, r.abs("Moved")); err != nil {
 		t.Fatal(err)
 	}
-	writeLocal(t, r.p.LocalDir, bigFile("Big", 0), "edited")
-	r.quick("Big")
-	if len(r.e.folderHoldsFor(r.pk)) > 0 {
-		t.Error("still held")
-	}
-	if d := r.f.deletePaths(); len(d) > 0 {
-		t.Errorf("deleted %v", d)
-	}
-	if r.f.putBody(bigFile("Big", 0)) != "edited" {
-		t.Error("the edit made meanwhile was not sent")
+	r.quick("Moved")
+	r.full()
+	for i := 0; i < 60; i++ {
+		if node, _ := r.f.node(bigFile("Moved", i)); node.body != fmt.Sprint("big ", i) {
+			t.Fatalf("%s on the server: %q", bigFile("Moved", i), node.body)
+		}
 	}
 	r.wantSettled()
 }
 
-// The guard on bulk deletions still judges a real one, waited for or not.
+// A deletion that has nothing to do with a move goes as it always did: at once,
+// one request in a quick pass, and nothing is remembered.
+func TestADeletedFolderGoesAtOnce(t *testing.T) {
+	for _, watched := range []bool{false, true} {
+		for _, dirs := range [][]string{{"Big"}, {"Big/sub"}, {"Big/sub", "Big"}} {
+			for _, pass := range []string{"quick", "full"} {
+				t.Run(fmt.Sprint(dirs, " ", pass, " ", watched), func(t *testing.T) {
+					r := newMoveRig(t, 60, nil)
+					if watched {
+						r.watched()
+					}
+					for _, d := range dirs {
+						if err := os.RemoveAll(r.abs(d)); err != nil {
+							t.Fatal(err)
+						}
+						if pass == "quick" {
+							r.quick(d)
+						} else {
+							r.full()
+						}
+						if _, ok := r.f.node(d); ok {
+							t.Errorf("%s is still on the server", d)
+						}
+					}
+					want := append([]string(nil), dirs...)
+					sort.Strings(want)
+					if got := r.f.deletePaths(); pass == "quick" && !reflect.DeepEqual(got, want) {
+						t.Errorf("deleted %v", got)
+					}
+					if h := r.e.folderHoldsFor(r.pk); len(h) > 0 {
+						t.Errorf("held: %+v", h)
+					}
+					r.full()
+					r.wantSettled()
+				})
+			}
+		}
+	}
+}
+
+// Two folders go together, more than half of everything. The guard sees both.
+func TestTheGuardJudgesDeletionsTogether(t *testing.T) {
+	small := map[string]davNode{"Small": {isDir: true, etag: "s", fileid: "sm"}}
+	for i := 0; i < 49; i++ {
+		small[fmt.Sprintf("Small/s%02d.txt", i)] = davNode{etag: fmt.Sprint("s", i), body: fmt.Sprint("small ", i), fileid: fmt.Sprint("s", i)}
+	}
+	r := newMoveRig(t, 50, small)
+	r.watched()
+	for _, d := range []string{"Big", "Small"} {
+		if err := os.RemoveAll(r.abs(d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.e.SyncPaths(context.Background(), r.p, []string{"Big", "Small"}); err == nil {
+		t.Error("not refused")
+	}
+	if d := r.f.deletePaths(); len(d) > 0 {
+		t.Errorf("deleted %v", d)
+	}
+}
+
+// A sync folder that is removed takes what it waited for with it.
+func TestHoldsEndWithTheSyncFolder(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	r.watched()
+	r.f.onMOVE = func(string, string) (int, bool) { return 423, false }
+	r.rename("Big", "Moved")
+	r.quick("Big", "Moved")
+	if len(r.e.folderHoldsFor(r.pk)) != 1 {
+		t.Fatal("nothing held")
+	}
+	r.e.stopWatcher(r.pk)
+	if h := r.e.folderHoldsFor(r.pk); len(h) > 0 || r.e.folderStatus() != "" {
+		t.Errorf("still held: %+v, %q", h, r.e.folderStatus())
+	}
+}
+
+// While its MOVE waits the folder is deleted here, or comes back.
+func TestAWaitingFolderIsDeletedOrComesBack(t *testing.T) {
+	for _, back := range []bool{false, true} {
+		for _, pass := range []string{"quick", "full"} {
+			t.Run(fmt.Sprint(back, pass), func(t *testing.T) {
+				r := newMoveRig(t, 60, nil)
+				r.watched()
+				r.f.onMOVE = func(string, string) (int, bool) { return 423, false }
+				r.rename("Big", "Moved")
+				r.quick("Big", "Moved")
+				if back {
+					r.rename("Moved", "Big")
+					writeLocal(t, r.p.LocalDir, bigFile("Big", 0), "edited")
+				} else if err := os.RemoveAll(r.abs("Moved")); err != nil {
+					t.Fatal(err)
+				}
+				if pass == "quick" {
+					r.expire("Big")
+					r.quick("Big", "Moved")
+				} else {
+					r.full()
+				}
+				r.full()
+				if _, ok := r.f.node("Big"); ok != back {
+					t.Errorf("on the server: %v", ok)
+				}
+				if back && (len(r.f.deletePaths()) > 0 || r.f.putBody(bigFile("Big", 0)) != "edited") {
+					t.Errorf("deleted %v, sent %v", r.f.deletePaths(), r.f.putPaths())
+				}
+				if h := r.e.folderHoldsFor(r.pk); len(h) > 0 {
+					t.Errorf("still held: %+v", h)
+				}
+				r.wantSettled()
+			})
+		}
+	}
+}
+
+// The guard on bulk deletions judges a real one, at once.
 func TestTheBulkDeleteGuardStillStopsAMassDeletion(t *testing.T) {
 	r := newMoveRig(t, 120, nil) // more than half of everything
 	r.watched()
 	if err := os.RemoveAll(r.abs("Big")); err != nil {
 		t.Fatal(err)
 	}
-	r.quick("Big")
-	r.expire("Big")
-	if _, err := r.e.SyncPaths(context.Background(), r.p, []string{"Big"}); err == nil || !strings.Contains(err.Error(), "refusing a bulk deletion") {
-		t.Errorf("err = %v, want the bulk deletion refused", err)
+	for i := 0; i < 2; i++ {
+		if _, err := r.e.SyncPaths(context.Background(), r.p, []string{"Big"}); err == nil {
+			t.Error("a quick pass was not refused")
+		}
+		if _, err := r.e.SyncOnce(context.Background(), r.p); err == nil {
+			t.Error("a full pass was not refused")
+		}
 	}
-	if _, err := r.e.SyncOnce(context.Background(), r.p); err == nil || !strings.Contains(err.Error(), "refusing a bulk deletion") {
-		t.Errorf("full pass: err = %v, want the bulk deletion refused", err)
+	if d := r.f.deletePaths(); len(d) > 0 {
+		t.Errorf("deleted %v", d)
 	}
-	r.wantNoTraffic()
 }
 
 // And a move that size is a move, not a deletion.
@@ -940,6 +1172,9 @@ func TestTheOtherComputerSeesNewCapitals(t *testing.T) {
 	for _, pass := range []string{"poll", "full", "scoped"} {
 		t.Run(pass, func(t *testing.T) {
 			r := newMoveRig(t, n, nil)
+			if !sameOnDisk(r.abs("Big"), r.abs("BIG")) {
+				t.Skip("this disk keeps the two names apart")
+			}
 			r.newCapitals(n)
 			// One file is edited here, another there, and one is new there.
 			writeLocal(t, r.p.LocalDir, bigFile("Big", 0), "edited here")
@@ -1016,7 +1251,10 @@ func TestNewCapitalsWaitForAnOpenFile(t *testing.T) {
 	}
 	r.newCapitals(n)
 	writeLocal(t, r.p.LocalDir, "Other/new.txt", "unrelated")
+	writeLocal(t, r.p.LocalDir, bigFile("Big", 2), "edited here")
 	r.onePass("poll")
+	r.f.setNode(bigFile("BIG", 4), davNode{etag: "t2", body: "edited there", fileid: "b4"})
+	r.touchServer("BIG", "")
 	r.full()
 	r.onePass("poll")
 	if r.f.putBody("Other/new.txt") != "unrelated" {
@@ -1027,23 +1265,38 @@ func TestNewCapitalsWaitForAnOpenFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r.wantTree("BIG", "Big", n)
+	if d := r.f.deletePaths(); len(d) > 0 {
+		t.Fatalf("deleted %v", d)
+	}
 	open.Close()
-	r.onePass("poll")
+	for i := 0; i < 3; i++ {
+		r.onePass("poll")
+	}
 	if got := dirNames(t, r.p.LocalDir); got != "BIG Other" {
 		t.Errorf("folders here: %s", got)
 	}
 	if h := r.e.folderHoldsFor(r.pk); len(h) > 0 {
 		t.Errorf("still held: %+v", h)
 	}
-	r.wantTree("BIG", "Big", n)
+	for i := 0; i < n; i++ {
+		want := map[int]string{2: "edited here", 4: "edited there"}[i]
+		if want == "" {
+			want = fmt.Sprint("big ", i)
+		}
+		if b, err := os.ReadFile(r.abs(bigFile("BIG", i))); err != nil || string(b) != want {
+			t.Errorf("%s here: %q, %v", bigFile("BIG", i), b, err)
+		}
+		if node, _ := r.f.node(bigFile("BIG", i)); node.body != want {
+			t.Errorf("%s on the server: %q", bigFile("BIG", i), node.body)
+		}
+	}
 	r.wantSettled()
 }
 
 func TestDropHeldFoldersLeavesTheRest(t *testing.T) {
 	e := &Engine{}
 	e.setFolderHold("k", "a", folderHold{kind: holdRetry, to: "b"})
-	e.setFolderHold("k", "gone", folderHold{kind: holdReleased, to: "x"})
+	e.setFolderHold("k", "gone", folderHold{kind: holdSpelling, to: "x"})
 	acts := []engine.Action{
 		{Kind: engine.ActDeleteRemote, Path: "a/f"},
 		{Kind: engine.ActUpload, Path: "b/f"},
@@ -1051,11 +1304,14 @@ func TestDropHeldFoldersLeavesTheRest(t *testing.T) {
 		{Kind: engine.ActUpload, Path: "bb"},
 		{Kind: engine.ActDeleteRemote, Path: "gone"},
 	}
-	got := e.dropHeldFolders("k", acts, true)
+	got, dropped := e.dropHeldFolders("k", acts, true)
+	if want := []string{"a/f", "b/f", "c", "b/c"}; !reflect.DeepEqual(dropped, want) {
+		t.Errorf("dropped %v, want %v", dropped, want)
+	}
 	if len(got) != 2 || got[0].Path != "bb" || got[1].Path != "gone" {
 		t.Errorf("kept %+v", got)
 	}
-	if got := e.dropHeldFolders("other pair", acts, false); len(got) != len(acts) {
+	if got, dropped := e.dropHeldFolders("other pair", acts, false); len(got) != len(acts) || len(dropped) > 0 {
 		t.Errorf("another pair's plan was cut to %+v", got)
 	}
 }
@@ -1077,6 +1333,7 @@ func TestTheFolderAroundAHeldOneIsNotDeleted(t *testing.T) {
 			} else {
 				r.full()
 			}
+			r.touchServer("Big", "") // deletions in it give it a new etag
 			if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
 				t.Fatal(err)
 			}

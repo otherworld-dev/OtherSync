@@ -21,13 +21,26 @@ import (
 )
 
 // takeServerCapitals renames what the server spells differently, and the pass's
-// maps with it (local may be nil). It reports whether anything was renamed.
+// maps with it (local may be nil). It reports whether anything was renamed, and
+// whether that ended a wait: changes made here meanwhile were left out of every
+// pass, and only a full one finds them.
 // What Windows won't rename now, because something in it is open, is held: every
 // pass leaves both names alone until it works.
-func (e *Engine) takeServerCapitals(st *state.Store, p *Pair, base map[string]engine.BaselineState, remote map[string]engine.RemoteState, local map[string]engine.LocalState) (bool, error) {
+func (e *Engine) takeServerCapitals(st *state.Store, p *Pair, base map[string]engine.BaselineState, remote map[string]engine.RemoteState, local map[string]engine.LocalState) (renamed, waited bool, err error) {
 	pk := PairKey(p.LocalDir, p.RemoteRoot)
-	renamed := false
+	before := make(map[string]bool)
+	for x, h := range e.folderHoldsFor(pk) {
+		if h.kind == holdCapitals {
+			before[x] = true
+			e.clearFolderHold(pk, x) // held again below if it still has to be
+		}
+	}
 	failed := make(map[string]bool)
+	defer func() {
+		for x := range before {
+			waited = waited || !failed[x]
+		}
+	}()
 	// A folder first, then what is in it: each round handles the names whose
 	// folder is spelled right already.
 	for again := true; again; {
@@ -39,7 +52,7 @@ func (e *Engine) takeServerCapitals(st *state.Store, p *Pair, base map[string]en
 			}
 		}
 		if len(gone) == 0 {
-			return renamed, nil
+			return renamed, false, nil
 		}
 		found := make(map[string][]string) // old name -> the server's
 		for y := range remote {
@@ -67,7 +80,7 @@ func (e *Engine) takeServerCapitals(st *state.Store, p *Pair, base map[string]en
 			if err := os.Rename(from, to); err != nil {
 				slog.Warn("cannot take over the server's capitals yet; leaving it alone", "from", x, "to", y, "err", err)
 				failed[x] = true
-				e.setFolderHold(pk, x, folderHold{kind: holdRetry, to: y})
+				e.setFolderHold(pk, x, folderHold{kind: holdCapitals, to: y})
 				for d := dirParent(y); d != ""; d = dirParent(d) {
 					r := remote[d]
 					r.ETag = "" // listed again next pass, or the new name is not seen again
@@ -76,25 +89,18 @@ func (e *Engine) takeServerCapitals(st *state.Store, p *Pair, base map[string]en
 				continue
 			}
 			if err := st.MoveBaselineUnder(pk, x, y); err != nil {
-				return renamed, err // the next pass finds the same and does it again
+				return renamed, false, err // the next pass finds the same and does it again
 			}
 			engine.RemapFolder(base, nil, x, y)
-			for k, l := range local {
-				if relUnder(k, x) {
-					delete(local, k)
-					l.Path = y + k[len(x):]
-					local[l.Path] = l
-				}
-			}
+			respell(local, x, y)
 			if _, err := e.carryExcludes(p, x, y); err != nil {
-				return renamed, err
+				return renamed, false, err
 			}
-			e.clearFolderHold(pk, x)
 			slog.Info("took over the server's capitals", "from", x, "to", y)
 			renamed, again = true, true
 		}
 	}
-	return renamed, nil
+	return renamed, false, nil
 }
 
 // sameItem picks the server name that the row b went to: the one with its file

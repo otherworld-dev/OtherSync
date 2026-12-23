@@ -127,10 +127,12 @@ type Engine struct {
 	// impossible, instead of something we only guard against after the fact.
 	moveExcl sync.RWMutex
 
-	// Folders gone from this PC whose move or deletion isn't settled, by pair
-	// key and old path (foldermove.go).
+	// Folders moved on this PC whose move isn't settled, by pair key and old
+	// path (foldermove.go).
 	folderMu    sync.Mutex
 	folderHolds map[string]map[string]folderHold
+	// Hashes of files in them, by pair key (folderHash).
+	folderHashes map[string]map[fileVersion]string
 
 	blockedMu   sync.Mutex
 	blocked     map[string][]engine.Blocked // key = pair LocalDir
@@ -2938,7 +2940,7 @@ func (e *Engine) status(s string) {
 		} else if w := e.heldDamagedStatus(); w != "" {
 			s = w // a local edit is held back by a damaged server copy (damaged.go)
 		} else if w := e.folderStatus(); w != "" {
-			s = w // a folder's move or deletion hasn't been sent yet (foldermove.go)
+			s = w // a folder's move hasn't gone through yet (foldermove.go)
 		}
 	}
 	e.diagMu.Lock()
@@ -3320,13 +3322,12 @@ func (e *Engine) computePlan(ctx context.Context, st *state.Store, p Pair, moves
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if renamed, err := e.takeServerCapitals(st, &p, base, remote, local); err != nil {
+		if _, _, err := e.takeServerCapitals(st, &p, base, remote, local); err != nil {
 			return nil, nil, nil, err
-		} else if renamed {
-			ig = e.ignoreFor(p) // an exclude may have been renamed with it
-			ig.FilterLocal(local)
-			ig.FilterRemote(remote)
 		}
+		ig = e.ignoreFor(p) // folders may have changed names in the maps, excludes too
+		ig.FilterLocal(local)
+		ig.FilterRemote(remote)
 	}
 
 	e.scanPhase("Comparing changes…")
@@ -3342,14 +3343,13 @@ func (e *Engine) computePlan(ctx context.Context, st *state.Store, p Pair, moves
 	e.scanTickCountFor(pk, "moves", 0, "")
 	hashed := 0
 	hashLocal := func(rel string) (string, error) {
+		if e.inHeld(pk, rel) {
+			return "", errors.New("its folder waits") // left out of the plan anyway
+		}
 		hashed++
 		e.scanTickCountFor(pk, "moves", hashed, "")
 		e.scanTick("Matching moved files… " + commas(hashed))
 		return transfer.SHA1File(filepath.Join(p.LocalDir, filepath.FromSlash(rel)))
-	}
-	if moves != nil {
-		// Before the matching below, which would hash a held folder's files.
-		actions = e.dropHeldFolders(pk, actions, true)
 	}
 	return engine.CoalesceRenames(actions, base, remote, local, hashLocal), remote, base, nil
 }
@@ -3396,7 +3396,7 @@ func (e *Engine) computePlanScoped(ctx context.Context, st *state.Store, p Pair,
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("local scan: %w", err)
 	}
-	if _, err := e.takeServerCapitals(st, &p, base, remote, local); err != nil {
+	if _, _, err := e.takeServerCapitals(st, &p, base, remote, local); err != nil {
 		return nil, nil, nil, err
 	}
 	ig = e.ignoreFor(p)
@@ -4634,7 +4634,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	}
 	// A folder whose move or deletion isn't settled yet is left alone by every
 	// pass until it is (foldermove.go).
-	actions = e.dropHeldFolders(PairKey(p.LocalDir, p.RemoteRoot), actions, fullScan)
+	actions, heldBack := e.dropHeldFolders(PairKey(p.LocalDir, p.RemoteRoot), actions, fullScan)
 
 	// Filter out files the server forbids (flagged for the UI) and files the user
 	// blacklisted (dropped silently).
@@ -4651,6 +4651,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		ignored = append(ignored, rel)
 		return true
 	})
+	blocked = append(blocked, e.refusedCapitals(PairKey(p.LocalDir, p.RemoteRoot))...)
 	// A full reconcile is authoritative (replace the list); a scoped/delta sync only
 	// saw a few paths, so it merges its finds in without clearing the rest.
 	if fullScan {
@@ -4868,9 +4869,9 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		// Nothing to do — but re-listed dirs still need their etags stamped, or
 		// they are re-listed on every future scan (this quiet case is the common
 		// steady state: our own transfers stale the ancestor dir etags).
-		unfinished := append(append(append([]string(nil), heldUploads...), skippedDamaged...), laneHeld...)
-		maintainDirBaselines(st, pk, base, remote, unfinished)
-		if base != nil && len(skippedDamaged) == 0 && len(laneHeld) == 0 {
+		unfinished := append(append(append(append([]string(nil), heldUploads...), skippedDamaged...), laneHeld...), heldBack...)
+		maintainDirBaselines(st, pk, base, e.withoutHeld(pk, remote), unfinished)
+		if base != nil && len(skippedDamaged) == 0 && len(laneHeld) == 0 && len(heldBack) == 0 {
 			e.clearCheckpoint(st, pk) // clean pass — the crawl's rescue rows served their purpose
 		}
 		// A quiet pass must still clear "Scanning…" — nothing else will until the
@@ -4910,6 +4911,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	for _, b := range blocked {
 		unsent = append(unsent, b.Path)
 	}
+	relocated := e.relocatedFolders(pk)
 	var probMu sync.Mutex
 	var problems []string    // paths whose action failed — they poison dir-etag stamping
 	var busyUploads []string // uploads put off while another program has the file open
@@ -4924,8 +4926,9 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		Escaper:    e.escaper.Load(),
 		Workers:    4,
 		Policy:     e.policy,
-		Relocated:  e.relocatedFolders(pk),
+		Relocated:  relocated,
 		Unsent:     unsent,
+		Keep:       keepInRelocated(relocated, p.Excludes, base, remote),
 		OnBegin:    func(a engine.Action) { e.jobActionBegin(p, a, remote); e.beginAction(p, a) },
 		OnProgress: func(a engine.Action, delta int64) {
 			e.progBytes.Add(delta)
@@ -4974,6 +4977,8 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	problems = append(problems, heldUploads...)
 	problems = append(problems, laneHeld...) // still transferring in the lane
 	problems = append(problems, skippedDamaged...)
+	problems = append(problems, heldBack...)   // in a folder whose move isn't settled
+	problems = append(problems, ex.Skipped...) // deletions put off
 	for _, c := range ex.Pending {
 		problems = append(problems, c.Path)
 	}
@@ -4987,7 +4992,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		}
 	}
 	if err == nil {
-		maintainDirBaselines(st, pk, base, remote, problems)
+		maintainDirBaselines(st, pk, base, e.withoutHeld(pk, remote), problems)
 		if base != nil && len(problems) == 0 {
 			e.clearCheckpoint(st, pk) // fully clean: every action landed, no conflicts pending
 		}
@@ -5084,9 +5089,8 @@ func relsFor(localRoot string, changed []string) (rels []string, ok bool) {
 // Because all three maps are restricted to the same path set, the diff can only
 // emit actions for those paths (no spurious deletes of unscanned siblings).
 // Renames WITHIN the set are coalesced into server-side moves: a file's by
-// planPaths, a folder's by moveChangedFolders, which also waits for the other
-// half of a big folder's move. A single file's rename split across debounce
-// batches still degrades to delete+upload.
+// planPaths, a folder's by moveChangedFolders. One split across debounce batches
+// still degrades to delete+upload.
 func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (stats transfer.Stats, err error) {
 	if e.Paused() {
 		return transfer.Stats{}, nil
@@ -5109,6 +5113,10 @@ func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (stat
 
 	// A folder that moved goes to the server as one MOVE, and only what else
 	// changed in it is left to sync (foldermove.go).
+	relPaths = append([]string(nil), relPaths...) // the caller's stays as it is
+	for i, rel := range relPaths {
+		relPaths[i] = e.serverSpelling(pk, rel, false)
+	}
 	relPaths, moves, err := e.moveChangedFolders(ctx, st, &p, relPaths)
 	if err != nil {
 		e.noteScanFailure(ctx, err)
@@ -5119,6 +5127,9 @@ func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (stat
 		return moves.stats().Plus(stats), err
 	}
 	defer func() { stats = moves.stats().Plus(stats) }()
+	for i, rel := range relPaths {
+		relPaths[i] = e.serverSpelling(pk, rel, true)
+	}
 
 	base, err := st.LoadBaselinePaths(pk, relPaths)
 	if err != nil {
@@ -5353,8 +5364,11 @@ func (e *Engine) syncRemoteDelta(ctx context.Context, p Pair) (transfer.Stats, e
 	}
 	remoteScan := time.Since(tScan)
 	tDelta := time.Now()
-	if renamed, err := e.takeServerCapitals(st, &p, base, remote, nil); err != nil {
+	if renamed, waited, err := e.takeServerCapitals(st, &p, base, remote, nil); err != nil {
 		return transfer.Stats{}, err
+	} else if waited {
+		endScan()
+		return e.SyncOnce(ctx, p)
 	} else if renamed {
 		ig = e.ignoreFor(p) // an exclude may have been renamed with it
 		ig.FilterRemote(remote)
@@ -5880,6 +5894,7 @@ func (e *Engine) stopWatcher(key string) {
 	delete(e.triggers, key)
 	e.watchMu.Unlock()
 	e.forgetPairHealth(key) // a folder that is gone is not a folder that is broken
+	e.clearFolderHolds(key) // nor one that waits for a move
 	if cancel != nil {
 		cancel()
 	}
@@ -5910,6 +5925,7 @@ func (e *Engine) stopWatcherSync(key string) {
 		}
 	}
 	e.stopLanePair(key) // a move must not overlap a large transfer either
+	e.clearFolderHolds(key)
 }
 
 // runPush connects to notify_push and fans events out to all active watchers.

@@ -11,10 +11,11 @@ type tree struct {
 	base   map[string]BaselineState
 	remote map[string]RemoteState
 	local  map[string]LocalState
+	other  map[string]string // local files whose content isn't what was synced
 }
 
 func newTree() *tree {
-	return &tree{map[string]BaselineState{}, map[string]RemoteState{}, map[string]LocalState{}}
+	return &tree{map[string]BaselineState{}, map[string]RemoteState{}, map[string]LocalState{}, map[string]string{}}
 }
 
 // synced adds a folder with n files as last synced, on the server and in the
@@ -24,7 +25,7 @@ func (tr *tree) synced(dir, id string, n int) {
 	tr.remote[dir] = RemoteState{Path: dir, IsDir: true, ETag: "e-" + dir, FileID: id}
 	for i := 0; i < n; i++ {
 		p := fmt.Sprintf("%s/f%03d.txt", dir, i)
-		tr.base[p] = BaselineState{Path: p, LocalSize: int64(i + 1), LocalMTimeNanos: int64(1000 + i)}
+		tr.base[p] = BaselineState{Path: p, LocalSize: int64(i + 1), LocalMTimeNanos: int64(1000 + i), ContentSHA1: "aa"}
 		tr.remote[p] = RemoteState{Path: p, Size: int64(i + 1)}
 	}
 }
@@ -38,7 +39,11 @@ func (tr *tree) here(dir string, from, to int) {
 	}
 }
 
-func (tr *tree) find() []FolderMove { return FindFolderMoves(tr.base, tr.remote, tr.local) }
+func (tr *tree) find() []FolderMove {
+	return FindFolderMoves(tr.base, tr.remote, tr.local, func(rel string, b BaselineState) bool {
+		return tr.other[rel] == ""
+	})
+}
 
 func TestFindFolderMoves(t *testing.T) {
 	for _, tc := range []struct {
@@ -149,5 +154,72 @@ func TestRemapFolder(t *testing.T) {
 	}
 	if len(tr.base) != 4 || tr.base["ab/f000.txt"].Path == "" {
 		t.Errorf("rows: %v", tr.base)
+	}
+}
+
+// Files from an archive all carry one fixed time, so only the content says
+// whether a folder is the old one moved or another version of it.
+func TestTheContentDecidesWhenTimesDont(t *testing.T) {
+	fixed := time.Unix(499162500, 0)
+	set := func() *tree {
+		tr := newTree()
+		tr.synced("a", "1", 100)
+		tr.here("b", 0, 100)
+		for p, b := range tr.base {
+			b.LocalMTimeNanos = fixed.UnixNano()
+			tr.base[p] = b
+		}
+		for p, l := range tr.local {
+			l.MTime = fixed
+			tr.local[p] = l
+		}
+		return tr
+	}
+	one := func(t *testing.T, tr *tree) FolderMove {
+		t.Helper()
+		m := tr.find()
+		if len(m) != 1 {
+			t.Fatalf("%+v", m)
+		}
+		return m[0]
+	}
+	if m := one(t, set()); !m.Whole() || m.Same != 100 || len(m.Changed) != 0 {
+		t.Errorf("the same content: %+v", m)
+	}
+	tr := set()
+	tr.other["b/f003.txt"] = "x"
+	if m := one(t, tr); !m.Whole() || m.Same != 99 || !reflect.DeepEqual(m.Changed, []string{"f003.txt"}) {
+		t.Errorf("one other file: %+v", m)
+	}
+	tr = set()
+	for i := 0; i < 11; i++ {
+		tr.other[fmt.Sprintf("b/f%03d.txt", i)] = "x"
+	}
+	if m := one(t, tr); m.Whole() {
+		t.Errorf("another version was called the same folder: %+v", m)
+	}
+	tr = set()
+	for p, b := range tr.base {
+		b.ContentSHA1 = ""
+		tr.base[p] = b
+	}
+	if m := one(t, tr); m.Whole() {
+		t.Errorf("nothing to compare with, and still whole: %+v", m)
+	}
+}
+
+// A time that no other file has, down to a fraction of a second, needs no
+// reading; a whole second does.
+func TestOnlyUnclearFilesAreRead(t *testing.T) {
+	tr := newTree()
+	tr.synced("a", "1", 10)
+	tr.here("b", 0, 10)
+	b, l := tr.base["a/f004.txt"], tr.local["b/f004.txt"]
+	b.LocalMTimeNanos, l.MTime = 5e9, time.Unix(5, 0)
+	tr.base["a/f004.txt"], tr.local["b/f004.txt"] = b, l
+	var read []string
+	FindFolderMoves(tr.base, tr.remote, tr.local, func(rel string, _ BaselineState) bool { read = append(read, rel); return true })
+	if !reflect.DeepEqual(read, []string{"b/f004.txt"}) {
+		t.Errorf("read %v", read)
 	}
 }

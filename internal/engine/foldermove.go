@@ -24,8 +24,12 @@ type FolderMove struct {
 	From string
 	To   string // "" when no new folder holds any of its files
 	// Files is how many files the baseline has under From, Same how many of
-	// those are under To with the same relative name, size and modified time.
+	// those are under To with the same relative name and the same content.
 	Files, Same int
+	// Changed are the files under To, relative to it, that look the same by name,
+	// size and time but are not known to hold what the server has. The caller has
+	// to have them uploaded: their rows alone would call them unchanged.
+	Changed []string
 	// Done: the server already has the folder at To, under the same file id. An
 	// earlier MOVE went through and its answer, or the app, was lost.
 	Done bool
@@ -36,6 +40,39 @@ type FolderMove struct {
 // Whole reports whether To holds the folder rather than some of its files.
 func (m FolderMove) Whole() bool {
 	return m.To != "" && m.Files > 0 && m.Same*100 >= m.Files*folderMovePct
+}
+
+// checkContent leaves in Same only the files known to hold what the server has.
+// It stops once too few are left for the folder to count as moved.
+func (m *FolderMove) checkContent(files []string, base map[string]BaselineState, local map[string]LocalState, sameContent func(rel string, b BaselineState) bool) {
+	times := make(map[int64]int, len(files))
+	for _, rel := range files {
+		times[base[m.From+"/"+rel].LocalMTimeNanos]++
+	}
+	left := m.Same
+	m.Same = 0
+	for _, rel := range files {
+		b, to := base[m.From+"/"+rel], m.To+"/"+rel
+		if l, ok := local[to]; !ok || l.IsDir || localFileChanged(l, b) {
+			continue
+		}
+		if b.ContentSHA1 != "" && (singledOut(b.LocalMTimeNanos, times) || sameContent(to, b)) {
+			m.Same++
+			continue
+		}
+		m.Changed = append(m.Changed, rel)
+		if left--; left*100 < m.Files*folderMovePct {
+			return
+		}
+	}
+	sort.Strings(m.Changed)
+}
+
+// singledOut reports whether a modified time is one no other file of the folder
+// has, down to a fraction of a second. A file system writes such a time;
+// archives, and anything that sets times itself, use whole seconds.
+func singledOut(mtime int64, times map[int64]int) bool {
+	return times[mtime] == 1 && mtime%1e9 != 0
 }
 
 type fileMark struct {
@@ -49,11 +86,16 @@ type fileMark struct {
 // relative name, size and modified time, the same signs the diff trusts to
 // call a file unchanged. The three maps must cover the folders completely.
 //
+// Those signs are not enough by themselves. Every file from an archive can carry
+// one fixed time, so version 2 of a package looks like version 1 moved. sameContent
+// is asked whether the local file at a path holds what a row recorded, for every
+// file whose time doesn't single it out (see singledOut).
+//
 // The result is in path order. A folder found whole is not looked into any
 // further; one that is only partly found is followed by the folders in it,
 // which may have moved separately. A folder with no match is reported only
 // when the folder it was in is still there.
-func FindFolderMoves(base map[string]BaselineState, remote map[string]RemoteState, local map[string]LocalState) []FolderMove {
+func FindFolderMoves(base map[string]BaselineState, remote map[string]RemoteState, local map[string]LocalState, sameContent func(rel string, b BaselineState) bool) []FolderMove {
 	gone := make(map[string]bool)
 	for p, b := range base {
 		if _, here := local[p]; b.IsDir && !here {
@@ -114,6 +156,9 @@ func FindFolderMoves(base map[string]BaselineState, remote map[string]RemoteStat
 			if same > m.Same {
 				m.To, m.Same = to, same
 			}
+		}
+		if m.Whole() {
+			m.checkContent(filesIn[d], base, local, sameContent)
 		}
 		if m.To != "" {
 			if r, there := remote[m.To]; there {

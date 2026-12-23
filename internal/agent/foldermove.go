@@ -13,20 +13,24 @@ package agent
 // moved, the baseline rows and the pass's own maps take the new name, and the
 // plan that follows only holds what else changed in it.
 //
-// What can't be settled at once is remembered per pair in folderHolds:
+// A folder that is gone with no match in the same batch or scan is a deletion and
+// goes at once, past the usual guards. So a move whose two halves come in
+// different batches is still a deletion and an upload.
 //
-//   - waiting: a big folder is gone and nothing matches yet, or only part of it.
-//     Its deletion is held back for folderWait, so a move seen in two halves,
-//     or one still being copied over, isn't sent as a deletion.
+// A move that can't be settled at once is remembered per pair in folderHolds:
+//
 //   - retry: the MOVE failed in a way that passes (locked, a server error, the
 //     network). Both halves are left alone until the next try, a few times.
 //   - refused: the server won't move the folder as one, or it can't be asked to.
 //     It goes the ordinary way, file by file, and the executor keeps the old
 //     copy of every file whose new one the server didn't take.
-//   - released: waited long enough; the deletion goes ahead, past the guards.
+//   - spelling: only the capitals changed and the server didn't take that. On
+//     this disk both names are the one folder, so it goes on syncing under the
+//     server's spelling, and the MOVE is tried again now and then.
+//   - capitals: the other way round, see capitals.go.
 //
 // None of it is saved, and nothing needs to be: the baseline still has the old
-// rows, so after a restart the first full pass finds the same folder gone.
+// rows, so after a restart the first full pass finds the same folder moved.
 
 import (
 	"context"
@@ -48,10 +52,8 @@ import (
 
 // Vars so tests can shorten them.
 var (
-	folderWait     = 30 * time.Second // how long a big folder's deletion waits for its other half
-	folderRetry    = time.Minute      // before the second try of a failed MOVE; doubles each time
-	folderLookGap  = 3 * time.Second  // at least this long between looks at a folder still being filled
-	folderCaseWait = time.Hour        // between tries of a refused change of capitals
+	folderRetry    = time.Minute // before the second try of a failed MOVE; doubles each time
+	folderCaseWait = time.Hour   // between later tries of a refused change of capitals
 )
 
 // folderTries is how many times a folder's MOVE is tried before its files go
@@ -61,25 +63,28 @@ const folderTries = 3
 type holdKind int
 
 const (
-	holdWaiting holdKind = iota
-	holdRetry
+	holdRetry holdKind = iota
 	holdRefused
-	holdReleased
+	holdSpelling
+	holdCapitals
 )
 
-// folderHold is a folder gone from one place that isn't settled yet.
+// folderHold is a folder whose move isn't settled yet.
 type folderHold struct {
-	kind     holdKind
-	to       string // its new place, "" while none is known
-	until    time.Time
-	tries    int
-	lastLook time.Time
+	kind  holdKind
+	to    string // its new place
+	until time.Time
+	tries int
+	// stuck: the server said no for good, or too often. Shown in "Can't sync".
+	stuck bool
 }
 
 // holds reports whether passes leave the folder alone, both halves. Only a
 // look at the folder ends that, never the clock on its own: a pass that
 // doesn't look (a server poll) must not be the one that deletes it.
-func (h folderHold) holds() bool { return h.kind == holdWaiting || h.kind == holdRetry }
+func (h folderHold) holds() bool { return h.kind == holdRetry || h.kind == holdCapitals }
+
+func (h folderHold) due() bool { return !time.Now().Before(h.until) }
 
 func (e *Engine) folderHold(pk, from string) (folderHold, bool) {
 	e.folderMu.Lock()
@@ -117,12 +122,21 @@ func (e *Engine) folderHoldsFor(pk string) map[string]folderHold {
 	return out
 }
 
+// clearFolderHolds forgets a pair's holds, when it stops syncing.
+func (e *Engine) clearFolderHolds(pk string) {
+	e.folderMu.Lock()
+	defer e.folderMu.Unlock()
+	delete(e.folderHolds, pk)
+	delete(e.folderHashes, pk)
+}
+
 // folderRetrying reports whether a MOVE of this pair failed and is to be tried
 // again. The server may have done it all the same, which only a full pass can
-// tell from someone else deleting one folder and adding another.
+// tell from someone else deleting one folder and adding another. Not for a
+// change of capitals, which can take hours: a poll copes with that by itself.
 func (e *Engine) folderRetrying(pk string) bool {
-	for _, h := range e.folderHoldsFor(pk) {
-		if h.kind == holdRetry {
+	for from, h := range e.folderHoldsFor(pk) {
+		if h.kind == holdRetry && !strings.EqualFold(from, h.to) {
 			return true
 		}
 	}
@@ -130,14 +144,14 @@ func (e *Engine) folderRetrying(pk string) bool {
 }
 
 // folderStatus is the status line while a folder is held, or "" when none is:
-// its move or deletion hasn't reached the server, so it isn't "Up to date".
+// its move hasn't gone through, so it isn't "Up to date".
 func (e *Engine) folderStatus() string {
 	e.folderMu.Lock()
 	defer e.folderMu.Unlock()
 	for _, holds := range e.folderHolds {
 		for from, h := range holds {
 			if h.holds() {
-				return "Waiting — checking where " + path.Base(from) + " went"
+				return "Waiting — " + path.Base(from) + " can't be renamed yet"
 			}
 		}
 	}
@@ -152,59 +166,92 @@ func (e *Engine) folderStatus() string {
 // Of a folder that goes file by file (refused), only a pass over the whole tree
 // (full) may delete the server's old copies. The others don't know which of its
 // files are still to be sent.
-func (e *Engine) dropHeldFolders(pk string, actions []engine.Action, full bool) []engine.Action {
+//
+// dropped are the paths left out. They are unfinished work: the folders around
+// them must not be recorded as seen, or what changed there on the server is
+// never listed again.
+func (e *Engine) dropHeldFolders(pk string, actions []engine.Action, full bool) (kept []engine.Action, dropped []string) {
 	var held, refused []string
 	for from, h := range e.folderHoldsFor(pk) {
 		if h.kind == holdRefused && !full {
 			refused = append(refused, from)
 		}
 		if h.holds() {
-			held = append(held, from)
-			if h.to != "" {
-				held = append(held, h.to)
-			}
+			held = append(held, from, h.to)
 		}
 	}
 	if len(held)+len(refused) == 0 {
-		return actions
+		return actions, nil
 	}
-	in := func(p string) bool {
+	leave := func(a engine.Action) bool {
+		takesAll := false // everything inside goes along
+		switch a.Kind {
+		case engine.ActDeleteRemote, engine.ActDeleteLocal, engine.ActMoveRemote, engine.ActMoveLocal:
+			takesAll = true
+		}
 		for _, d := range held {
-			if relUnder(p, d) {
+			if relUnder(a.Path, d) || (a.Dest != "" && relUnder(a.Dest, d)) || (takesAll && relUnder(d, a.Path)) {
+				return true
+			}
+		}
+		for _, d := range refused {
+			if a.Kind == engine.ActDeleteRemote && (relUnder(a.Path, d) || relUnder(d, a.Path)) {
 				return true
 			}
 		}
 		return false
 	}
-	around := func(a engine.Action) bool {
-		if a.Kind == engine.ActDeleteRemote {
-			for _, d := range refused {
-				if relUnder(a.Path, d) || relUnder(d, a.Path) {
-					return true
-				}
-			}
-		}
-		switch a.Kind {
-		case engine.ActDeleteRemote, engine.ActDeleteLocal, engine.ActMoveRemote, engine.ActMoveLocal:
-			for _, d := range held {
-				if relUnder(d, a.Path) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	kept := make([]engine.Action, 0, len(actions))
+	kept = make([]engine.Action, 0, len(actions))
 	for _, a := range actions {
-		if in(a.Path) || (a.Dest != "" && in(a.Dest)) || around(a) {
+		if !leave(a) {
+			kept = append(kept, a)
 			continue
 		}
-		kept = append(kept, a)
+		dropped = append(dropped, a.Path)
+		if a.Dest != "" {
+			dropped = append(dropped, a.Dest)
+		}
 	}
-	if n := len(actions) - len(kept); n > 0 {
-		slog.Info("left alone for now: part of a folder that moved or is gone", "actions", n)
+	if len(dropped) > 0 {
+		slog.Info("left alone for now: part of a folder whose move isn't settled", "paths", len(dropped))
 	}
-	return kept
+	return kept, dropped
+}
+
+// withoutHeld is a pass's listing without the folders in held ones, for
+// recording what was seen (maintainDirBaselines). Nothing in those was dealt
+// with, and a row for one that is new on the server would say it is here too.
+func (e *Engine) withoutHeld(pk string, remote map[string]engine.RemoteState) map[string]engine.RemoteState {
+	var held []string
+	for from, h := range e.folderHoldsFor(pk) {
+		if h.holds() {
+			held = append(held, from, h.to)
+		}
+	}
+	if len(held) == 0 {
+		return remote
+	}
+	out := make(map[string]engine.RemoteState, len(remote))
+next:
+	for rel, r := range remote {
+		for _, d := range held {
+			if relUnder(rel, d) {
+				continue next
+			}
+		}
+		out[rel] = r
+	}
+	return out
+}
+
+// inHeld reports whether rel is in a held folder.
+func (e *Engine) inHeld(pk, rel string) bool {
+	for from, h := range e.folderHoldsFor(pk) {
+		if h.holds() && (relUnder(rel, from) || relUnder(rel, h.to)) {
+			return true
+		}
+	}
+	return false
 }
 
 // relocatedFolders is what the executor needs to know about the folders that
@@ -220,6 +267,35 @@ func (e *Engine) relocatedFolders(pk string) map[string]string {
 		}
 	}
 	return out
+}
+
+// keepInRelocated lists what a deletion of a relocated folder must not take
+// along: folders in it that aren't synced, and anything the server has there
+// that the baseline doesn't.
+func keepInRelocated(relocated map[string]string, excludes []string, base map[string]engine.BaselineState, remote map[string]engine.RemoteState) []string {
+	if len(relocated) == 0 {
+		return nil
+	}
+	inside := func(rel string) bool {
+		for from := range relocated {
+			if strings.HasPrefix(rel, from+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	var keep []string
+	for _, x := range excludes {
+		if inside(x) {
+			keep = append(keep, x)
+		}
+	}
+	for rel := range remote {
+		if _, tracked := base[rel]; !tracked && inside(rel) {
+			keep = append(keep, rel)
+		}
+	}
+	return keep
 }
 
 // folderMoves is what moveFolders did.
@@ -253,23 +329,37 @@ func (e *Engine) moveFolders(ctx context.Context, st *state.Store, p *Pair, base
 	if err := e.forgetSettledFolders(st, pk, p.LocalDir); err != nil {
 		return out, err
 	}
-	e.watchMu.Lock()
-	watched := e.nudges[pk] != nil && e.watchDone[pk] != nil // someone will ask again
-	e.watchMu.Unlock()
+	defer e.dropFolderHashes(pk)
 
+	if err := e.sendCapitals(ctx, st, p, base, remote, local, &out); err != nil {
+		return out, err
+	}
+
+	// What became of a folder in this round, by its old and its new name.
+	type fate struct {
+		moved bool
+		h     folderHold
+	}
+	seen := make(map[string]bool) // From of every folder looked at
 	for round := true; round; {
 		round = false
-		finds := engine.FindFolderMoves(base, remote, local)
+		finds := engine.FindFolderMoves(base, remote, local, func(rel string, b engine.BaselineState) bool {
+			sum, err := e.folderHash(ctx, pk, p.LocalDir, rel, local[rel])
+			return err == nil && sum == b.ContentSHA1
+		})
+		if err := ctx.Err(); err != nil {
+			return out, err // stopped while hashing: the finds may be short
+		}
 		// A folder moved into another one that moved goes second.
 		sort.SliceStable(finds, func(i, j int) bool { return finds[i].Whole() && finds[j].Whole() && finds[i].To < finds[j].To })
-		settled := make(map[string]folderHold) // old and new places dealt with in this round
-		within := func(p string) (folderHold, bool) {
-			for d, h := range settled {
+		settled := make(map[string]fate)
+		within := func(p string) (fate, bool) {
+			for d, f := range settled {
 				if relUnder(p, d) {
-					return h, true
+					return f, true
 				}
 			}
-			return folderHold{}, false
+			return fate{}, false
 		}
 		for _, m := range finds {
 			if err := ctx.Err(); err != nil {
@@ -283,24 +373,22 @@ func (e *Engine) moveFolders(ctx context.Context, st *state.Store, p *Pair, base
 			}
 			h, known := e.folderHold(pk, m.From)
 			if !m.Whole() {
-				if h.kind == holdRefused && known {
-					out.full = true
-					continue
+				if known && h.kind == holdRefused {
+					seen[m.From] = true
 				}
-				if e.waitForFolder(p, pk, m, h, known, watched) {
-					settled[m.From], _ = e.folderHold(pk, m.From)
-				} else if m.To != "" || e.parentGone(p.LocalDir, m.From) {
-					out.full = true
-				}
+				// Partly found: the files that are in the new place are matched one
+				// by one, which takes the whole tree. Not found: deleted.
+				out.full = out.full || m.To != "" || (known && h.kind == holdRefused)
 				continue
 			}
-			if above, ok := within(m.To); m.To != "" && ok {
-				if above.kind == holdReleased {
+			seen[m.From] = true
+			if above, ok := within(m.To); ok {
+				if above.moved {
 					round = true // the folder it went into has just moved: next round
 				} else {
-					above.to = m.To
-					e.setFolderHold(pk, m.From, above) // shares that folder's fate
-					out.full = out.full || above.kind == holdRefused
+					above.h.to = m.To
+					e.setFolderHold(pk, m.From, above.h) // shares that folder's fate
+					out.full = out.full || above.h.kind == holdRefused
 				}
 				continue
 			}
@@ -308,28 +396,21 @@ func (e *Engine) moveFolders(ctx context.Context, st *state.Store, p *Pair, base
 			switch {
 			case sameFate && h.kind == holdRefused:
 				out.full = true
-				settled[m.To] = h
+				settled[m.To] = fate{h: h}
 				continue
-			case sameFate && h.kind == holdRetry && time.Now().Before(h.until):
-				settled[m.From], settled[m.To] = h, h
+			case sameFate && h.kind == holdRetry && !h.due():
+				settled[m.From], settled[m.To] = fate{h: h}, fate{h: h}
 				continue
 			case !sameFate:
 				h = folderHold{}
 			}
 			h.to = m.To
-			caseOnly := strings.EqualFold(m.From, m.To)
 			why := e.cannotMoveFolder(st, pk, *p, m, remote)
+			var err error
 			if why == "" {
-				err := e.moveFolder(ctx, st, p, m, remote)
-				if err == nil {
-					e.clearFolderHold(pk, m.From)
-					engine.RemapFolder(base, remote, m.From, m.To)
-					addParents(base, remote, local, m.To)
-					ig := e.ignoreFor(*p) // the excludes may have moved with it
-					ig.FilterLocal(local)
-					out.moved[m.From] = m.To
-					out.full = out.full || e.parentGone(p.LocalDir, m.From)
-					settled[m.To] = folderHold{kind: holdReleased}
+				if err = e.moveFolder(ctx, st, p, m, base, remote); err == nil {
+					e.noteFolderMoved(p, m, base, remote, local, &out)
+					settled[m.To] = fate{moved: true}
 					round = true
 					continue
 				}
@@ -340,35 +421,220 @@ func (e *Engine) moveFolders(ctx context.Context, st *state.Store, p *Pair, base
 				if syncErrKind(err) == "auth" {
 					return out, err
 				}
-				if h.tries++; h.tries < folderTries && (transport.Retryable(err) || transport.IsLocked(err)) {
-					wait := folderRetry << uint(h.tries-1)
-					h.kind, h.until = holdRetry, time.Now().Add(wait)
-					e.setFolderHold(pk, m.From, h)
-					e.lookAgain(pk, *p, wait, m.From, m.To)
-					settled[m.From], settled[m.To] = h, h
-					slog.Warn("folder move failed, trying again later", "from", m.From, "to", m.To, "in", wait, "err", err)
-					continue
-				}
 				why = err.Error()
 			}
-			if caseOnly {
-				// Never file by file: on a server that sees both names as the
-				// same folder, deleting the old one deletes the new.
-				h.kind, h.until = holdRetry, time.Now().Add(folderCaseWait)
+			h.tries++
+			// This disk keeps the two spellings apart (sendCapitals handles the
+			// ones that don't), but the server may not. Never file by file then:
+			// deleting the old name could delete the new.
+			caseOnly := strings.EqualFold(m.From, m.To)
+			passes := err != nil && (transport.Retryable(err) || transport.IsLocked(err))
+			if h.tries < folderTries && passes || caseOnly {
+				h.kind, h.stuck = holdRetry, !passes || h.tries >= folderTries
+				wait := folderRetry << uint(min(h.tries, folderTries)-1)
+				if h.stuck {
+					wait = folderCaseWait
+				}
+				h.until = time.Now().Add(wait)
 				e.setFolderHold(pk, m.From, h)
-				e.lookAgain(pk, *p, folderCaseWait, m.From, m.To)
-				settled[m.From], settled[m.To] = h, h
-				slog.Warn("the server did not take a folder's new capitals; leaving the folder alone", "from", m.From, "to", m.To, "why", why)
+				e.lookAgain(pk, *p, wait, m.From, m.To)
+				settled[m.From], settled[m.To] = fate{h: h}, fate{h: h}
+				slog.Warn("folder move failed, trying again later", "from", m.From, "to", m.To, "in", wait, "err", why)
 				continue
 			}
 			h.kind = holdRefused
 			e.setFolderHold(pk, m.From, h)
-			settled[m.To] = h
+			settled[m.To] = fate{h: h}
 			out.full = true
 			slog.Warn("folder cannot be moved on the server in one go; sending its files one by one", "from", m.From, "to", m.To, "why", why)
 		}
 	}
+	// A folder that waited for its next try and is no longer in its new place
+	// either: it was deleted, or taken apart, and no longer waits for anything.
+	for from, h := range e.folderHoldsFor(pk) {
+		if _, looked := base[from]; h.kind == holdRetry && looked && !seen[from] {
+			e.clearFolderHold(pk, from)
+			out.full = true
+		}
+	}
 	return out, nil
+}
+
+// noteFolderMoved renames a folder the server has just moved in the pass's maps.
+func (e *Engine) noteFolderMoved(p *Pair, m engine.FolderMove, base map[string]engine.BaselineState, remote map[string]engine.RemoteState, local map[string]engine.LocalState, out *folderMoves) {
+	e.clearFolderHold(PairKey(p.LocalDir, p.RemoteRoot), m.From)
+	engine.RemapFolder(base, remote, m.From, m.To)
+	addParents(base, remote, local, m.To)
+	e.ignoreFor(*p).FilterLocal(local) // the excludes may have moved with it
+	out.moved[m.From] = m.To
+	out.full = out.full || e.parentGone(p.LocalDir, m.From)
+}
+
+// sendCapitals sends the folders whose name changed only in its capitals, on a
+// disk where the two names are one folder. There is nothing to recognise: it is
+// the same folder. Until the server takes the new spelling the folder goes on
+// under the old one: local gets the server's names, so its files sync as ever
+// and nothing in it looks gone.
+func (e *Engine) sendCapitals(ctx context.Context, st *state.Store, p *Pair, base map[string]engine.BaselineState, remote map[string]engine.RemoteState, local map[string]engine.LocalState, out *folderMoves) error {
+	pk := PairKey(p.LocalDir, p.RemoteRoot)
+	for again := true; again; {
+		again = false
+		gone := make(map[string]string) // lower case -> the synced folder not here by that name
+		for x, b := range base {
+			if _, here := local[x]; b.IsDir && !here {
+				gone[strings.ToLower(x)] = x
+			}
+		}
+		if len(gone) == 0 {
+			return nil
+		}
+		var found []engine.FolderMove
+		for y, l := range local {
+			// Its folder first: one round for each level.
+			if x, ok := gone[strings.ToLower(y)]; ok && l.IsDir && x != y && dirParent(x) == dirParent(y) &&
+				sameOnDisk(filepath.Join(p.LocalDir, filepath.FromSlash(x)), filepath.Join(p.LocalDir, filepath.FromSlash(y))) {
+				found = append(found, engine.FolderMove{From: x, To: y})
+			}
+		}
+		sort.Slice(found, func(i, j int) bool { return found[i].From < found[j].From })
+		for _, m := range found {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			old, onServer := remote[m.From]
+			now, there := remote[m.To]
+			id := base[m.From].RemoteFileID
+			m.Done = !onServer && there && now.IsDir && id != "" && now.FileID == id
+			m.Taken = there && !m.Done
+			if !onServer && !m.Done {
+				continue // gone from the server too
+			}
+			h, known := e.folderHold(pk, m.From)
+			if !known || h.kind != holdSpelling || h.to != m.To {
+				h = folderHold{kind: holdSpelling, to: m.To}
+			}
+			if !h.due() {
+				respell(local, m.To, m.From)
+				again = true
+				continue
+			}
+			why := e.cannotMoveFolder(st, pk, *p, m, remote)
+			if onServer && id != "" && old.FileID != "" && old.FileID != id {
+				why = "the server has another folder by the old name"
+			}
+			passes := false
+			if why == "" {
+				err := e.moveFolder(ctx, st, p, m, base, remote)
+				if err == nil {
+					e.noteFolderMoved(p, m, base, remote, local, out)
+					again = true
+					continue
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				out.failed++
+				if syncErrKind(err) == "auth" {
+					return err
+				}
+				passes = transport.Retryable(err) || transport.IsLocked(err)
+				why = err.Error()
+			}
+			h.tries++
+			h.stuck = !passes || h.tries >= folderTries
+			wait := folderCaseWait
+			if !h.stuck {
+				wait = folderRetry << uint(h.tries-1)
+				e.lookAgain(pk, *p, wait, m.From, m.To)
+			}
+			h.until = time.Now().Add(wait)
+			e.setFolderHold(pk, m.From, h)
+			respell(local, m.To, m.From)
+			again = true
+			slog.Warn("the server did not take a folder's new capitals; it goes on syncing under the old ones", "from", m.From, "to", m.To, "why", why)
+		}
+	}
+	return nil
+}
+
+// respell renames a folder and all in it in a pass's local map.
+func respell(local map[string]engine.LocalState, from, to string) {
+	for k, l := range local {
+		if relUnder(k, from) {
+			delete(local, k)
+			l.Path = to + k[len(from):]
+			local[l.Path] = l
+		}
+	}
+}
+
+// serverSpelling is rel as the server spells it, while a change of capitals
+// waits. all includes the ones due for another try.
+func (e *Engine) serverSpelling(pk, rel string, all bool) string {
+	for changed := true; changed; {
+		changed = false
+		for from, h := range e.folderHoldsFor(pk) {
+			if h.kind == holdSpelling && (all || !h.due()) && relUnder(rel, h.to) {
+				rel, changed = from+rel[len(h.to):], true
+			}
+		}
+	}
+	return rel
+}
+
+// refusedCapitals are the "Can't sync" lines for changes of capitals that the
+// server keeps refusing.
+func (e *Engine) refusedCapitals(pk string) []engine.Blocked {
+	var out []engine.Blocked
+	for from, h := range e.folderHoldsFor(pk) {
+		if h.stuck {
+			out = append(out, engine.Blocked{Path: h.to, IsDir: true,
+				Reason: "The server didn't accept the new capitals in this folder's name. It is still called " + path.Base(from) + " there."})
+		}
+	}
+	return out
+}
+
+// folderHash is the content hash of a file in a folder that may have moved. It
+// is remembered while the pair has a move waiting, whose every pass asks again.
+func (e *Engine) folderHash(ctx context.Context, pk, root, rel string, l engine.LocalState) (string, error) {
+	key := fileVersion{rel, l.Size, l.MTime.UnixNano()}
+	e.folderMu.Lock()
+	sum, ok := e.folderHashes[pk][key]
+	e.folderMu.Unlock()
+	if ok {
+		return sum, nil
+	}
+	e.scanTick("Matching moved files… ")
+	sum, err := transfer.SHA1FileCtx(ctx, filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return "", err
+	}
+	e.folderMu.Lock()
+	defer e.folderMu.Unlock()
+	if e.folderHashes == nil {
+		e.folderHashes = make(map[string]map[fileVersion]string)
+	}
+	if e.folderHashes[pk] == nil {
+		e.folderHashes[pk] = make(map[fileVersion]string)
+	}
+	e.folderHashes[pk][key] = sum
+	return sum, nil
+}
+
+type fileVersion struct {
+	rel   string
+	size  int64
+	mtime int64
+}
+
+// dropFolderHashes forgets a pair's hashes once no move of it waits.
+func (e *Engine) dropFolderHashes(pk string) {
+	e.folderMu.Lock()
+	defer e.folderMu.Unlock()
+	if len(e.folderHolds[pk]) == 0 {
+		delete(e.folderHashes, pk)
+	}
 }
 
 // parentGone reports whether the folder rel was in is gone too. Its deletion was
@@ -405,35 +671,6 @@ func (e *Engine) forgetSettledFolders(st *state.Store, pk, root string) error {
 		}
 	}
 	return nil
-}
-
-// waitForFolder decides whether the deletion of a folder that has gone, and
-// was not found whole anywhere, waits a little. Only one worth waiting for (as
-// many files as the bulk-delete guard starts at), only while the pair is
-// watched, since the wait ends with being asked again, and only once.
-func (e *Engine) waitForFolder(p *Pair, pk string, m engine.FolderMove, h folderHold, known, watched bool) bool {
-	now := time.Now()
-	for d := dirParent(m.From); d != "" && !known; d = dirParent(d) {
-		if a, ok := e.folderHold(pk, d); ok && a.kind == holdReleased {
-			return false // it was waited for with the folder it was in
-		}
-	}
-	switch {
-	case !known && watched && m.Files >= guardDeleteFloor:
-		h = folderHold{kind: holdWaiting, until: now.Add(folderWait)}
-		slog.Info("a big folder is gone; waiting a moment in case it moved", "path", m.From, "files", m.Files, "found", m.Same, "at", m.To)
-		e.lookAgain(pk, *p, folderWait, m.From, "")
-	case known && h.holds() && now.Before(h.until):
-	case known && h.holds():
-		h.kind = holdReleased
-		e.setFolderHold(pk, m.From, h)
-		return false
-	default:
-		return false
-	}
-	h.to, h.lastLook = m.To, now
-	e.setFolderHold(pk, m.From, h)
-	return true
 }
 
 // cannotMoveFolder says why the server isn't asked to move a folder, or "".
@@ -486,8 +723,24 @@ func (e *Engine) cannotMoveFolder(st *state.Store, pk string, p Pair, m engine.F
 }
 
 // moveFolder asks the server for the move and reports it like any action.
-func (e *Engine) moveFolder(ctx context.Context, st *state.Store, p *Pair, m engine.FolderMove, remote map[string]engine.RemoteState) error {
+//
+// The files in m.Changed first lose the size and time in their rows. The rows
+// move along with the folder, and nothing else says that those files still have
+// to be uploaded, even if the app stops right after the MOVE.
+func (e *Engine) moveFolder(ctx context.Context, st *state.Store, p *Pair, m engine.FolderMove, base map[string]engine.BaselineState, remote map[string]engine.RemoteState) error {
 	pk := PairKey(p.LocalDir, p.RemoteRoot)
+	var rows []engine.BaselineState
+	for _, rel := range m.Changed {
+		b := base[m.From+"/"+rel]
+		b.LocalSize, b.LocalMTimeNanos = -1, -1
+		base[b.Path] = b
+		rows = append(rows, b)
+	}
+	if len(rows) > 0 {
+		if err := st.UpsertBaselineBatch(pk, rows); err != nil {
+			return err
+		}
+	}
 	// A large upload still running from the old place would put its file back there.
 	if tl := e.currentLane(); tl != nil {
 		tl.stop(func(j *laneJob) bool { return j.pk == pk && (relUnder(j.rel, m.From) || relUnder(j.rel, m.To)) })
@@ -641,7 +894,7 @@ func (e *Engine) moveChangedFolders(ctx context.Context, st *state.Store, p *Pai
 		}
 	}
 	for from, h := range holds {
-		if !h.holds() {
+		if h.kind == holdRefused || h.kind == holdCapitals {
 			continue
 		}
 		if _, back := localDirNamed(p.LocalDir, from, append(rels, h.to)); back {
@@ -649,16 +902,16 @@ func (e *Engine) moveChangedFolders(ctx context.Context, st *state.Store, p *Pai
 			full = true                 // changes in it were left out meanwhile
 			continue
 		}
-		due := !time.Now().Before(h.until)
-		look := due
+		look := h.due()
 		for _, f := range fresh {
-			look = look || h.to == "" || !relUnder(f, h.to) || time.Since(h.lastLook) >= folderLookGap
+			look = look || (h.kind == holdRetry && !relUnder(f, h.to)) // it may have moved on
+		}
+		for _, g := range gone {
+			look = look || relUnder(from, g) // the folder it was in is gone too
 		}
 		if look {
 			gone = append(gone, from)
-			if h.to != "" {
-				fresh = append(fresh, h.to)
-			}
+			fresh = append(fresh, h.to)
 		}
 	}
 	if len(gone) == 0 {
