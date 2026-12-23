@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -27,7 +28,8 @@ func (d Dirs) PostRevertFile() string {
 
 // loadPostRevert reads the folders awaiting their first live pass; the file's
 // mutex is held. No file means none. Any other failure is an error, never
-// "none": that answer is what lets a pass delete on the server.
+// "none": that answer is what lets a pass delete on the server. A damaged file
+// is started again instead (restartPostRevert), since it would never get better.
 func (d Dirs) loadPostRevert() ([]string, error) {
 	data, err := os.ReadFile(d.PostRevertFile())
 	if errors.Is(err, os.ErrNotExist) {
@@ -38,9 +40,68 @@ func (d Dirs) loadPostRevert() ([]string, error) {
 	}
 	var out []string
 	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("%s: %w", d.PostRevertFile(), err)
+		return d.restartPostRevert(data, err)
 	}
 	return out, nil
+}
+
+// restartPostRevert replaces a damaged file, whose marks are lost, with one that
+// marks every folder any account has set up. Each then restores what is missing
+// until it has had one clean pass, which drops its mark as usual. The damaged
+// file is kept beside it as .bad. If some account's folders can't be read, or
+// the new file can't be written, nothing changes and it stays an error.
+func (d Dirs) restartPostRevert(damaged []byte, cause error) ([]string, error) {
+	fail := func(err error) ([]string, error) {
+		return nil, fmt.Errorf("%s: %w", d.PostRevertFile(), errors.Join(cause, err))
+	}
+	ents, err := os.ReadDir(d.Config)
+	if err != nil {
+		return fail(err)
+	}
+	accts := map[string]bool{"": true} // "" = the files from before accounts had their own
+	for _, e := range ents {
+		name, isJSON := strings.CutSuffix(e.Name(), ".json")
+		if !isJSON {
+			continue
+		}
+		for _, kind := range []string{"pairs-", "account-"} {
+			if id, ok := strings.CutPrefix(name, kind); ok {
+				accts[id] = true
+			}
+		}
+	}
+	dirs := []string{}
+	seen := map[string]bool{"": true}
+	add := func(dir string) {
+		if k := strings.ToLower(dir); !seen[k] {
+			seen[k] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	for id := range accts {
+		ad := d.WithAccount(id)
+		pairs, perr := ad.LoadPairs()
+		s, serr := ad.LoadAccountState()
+		if err := errors.Join(perr, serr); err != nil {
+			return fail(err)
+		}
+		for _, p := range append(pairs, s.RememberedPairs...) {
+			add(p.LocalDir)
+		}
+		add(s.OnDemandRoot)
+		add(s.BaseDir)
+	}
+	sort.Strings(dirs)
+	bad := d.PostRevertFile() + ".bad"
+	if err := os.WriteFile(bad, damaged, 0o600); err != nil {
+		slog.Warn("could not keep the damaged file", "file", bad, "err", err)
+	}
+	if err := d.savePostRevert(dirs); err != nil {
+		return fail(err)
+	}
+	slog.Warn("the record of folders that just left virtual files was damaged; every folder restores missing files until its next clean pass",
+		"folders", len(dirs), "kept", bad, "err", cause)
+	return dirs, nil
 }
 
 // MarkPostRevert records that dir has just left virtual-files mode. The file
