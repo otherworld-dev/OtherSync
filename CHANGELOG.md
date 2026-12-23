@@ -23,6 +23,15 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   which no longer accepts the email address in file paths (#41).
 - Files locked by an account that signs in with an email address no longer show
   as locked by someone else.
+- Clicking "Sync paused, needs review" in the flyout opens the account's page in
+  Settings, where the reason, the affected files and the Resume button are.
+- Nextcloud app shortcuts now appear in the Start menu on Windows 10 and on
+  Microsoft Store installs. Ones made with an earlier version turn up after the
+  next start.
+- Signing out an account while switching to another one no longer changes which
+  account opens at the next start.
+- Updating from inside the app works when the Windows user name has an
+  apostrophe in it, and the update's download address is checked before use.
 
 ## [0.5.0] - 2026-12-02
 
