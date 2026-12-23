@@ -272,6 +272,40 @@ func TestRevertRunConvertsAndDeletes(t *testing.T) {
 	}
 }
 
+// An online-only file the user opened, edited and saved after the scan holds
+// their only copy of the edit: it is left alone, whatever the plan says. So is
+// one that was replaced by an ordinary file.
+func TestRevertRunKeepsFilesChangedSinceTheScan(t *testing.T) {
+	dir := adoptTree(t, "edited.txt:9:0:stub", "replaced.txt:9:0:stub", "stub.txt:9:0:stub", "gone.txt:9:0:stub")
+	full := func(rel string) string { return filepath.ToSlash(filepath.Join(dir, rel)) }
+	stubs := map[string]bool{full("edited.txt"): true, full("replaced.txt"): true, full("stub.txt"): true, full("gone.txt"): true}
+	fakePlaceholders(t, nil, stubs)
+	plan, err := ScanRevert(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"edited.txt", "replaced.txt", "gone.txt"} {
+		if err := os.Remove(filepath.Join(dir, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rel := range []string{"edited.txt", "replaced.txt"} { // content on disk now
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte("my edit"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delete(stubs, full("replaced.txt")) // not a cloud file any more; edited.txt still is
+	res := plan.Run(context.Background(), dir, nil)
+	for _, rel := range []string{"edited.txt", "replaced.txt"} {
+		if b, err := os.ReadFile(filepath.Join(dir, rel)); err != nil || string(b) != "my edit" {
+			t.Errorf("%s: the user's edit is lost (%v)", rel, err)
+		}
+	}
+	if res.Deleted != 1 || res.Skipped != 3 || res.Failed != 0 {
+		t.Errorf("res = %+v, want 1 deleted 3 skipped", res)
+	}
+}
+
 func TestRevertRunFailureCountsAndContinues(t *testing.T) {
 	dir := adoptTree(t, "a.txt:1:0", "b.txt:1:0")
 	full := func(rel string) string { return filepath.ToSlash(filepath.Join(dir, rel)) }
