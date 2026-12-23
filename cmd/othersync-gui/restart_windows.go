@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/psquote"
 
 	"golang.org/x/sys/windows"
 )
@@ -92,6 +94,9 @@ func canApplyUpdate() bool { return !isStoreBuild() && packageFamilyName() != ""
 // forever and the update never happens. The XML disables both battery
 // conditions.
 func applyUpdate(msixURL string) error {
+	if err := checkUpdateURL(msixURL); err != nil {
+		return err
+	}
 	pfn := packageFamilyName()
 	if pfn == "" {
 		return errors.New("not a packaged install")
@@ -128,6 +133,31 @@ func applyUpdate(msixURL string) error {
 	return scheduleUpdater(ps1, vbs, taskXML, taskName)
 }
 
+// checkUpdateURL refuses a download address the updater script can't safely
+// carry. It comes from the update feed and ends up inside PowerShell, which
+// would run a $(...) in it, before the package's signature is ever checked. So
+// only https, and only the plain characters a real release address has.
+func checkUpdateURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return errors.New("the update's download address isn't a usable https address")
+	}
+	for _, r := range raw {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-._~:/?#[]@&+,;=%", r):
+		default:
+			return fmt.Errorf("the update's download address has a character that isn't allowed: %q", r)
+		}
+	}
+	return nil
+}
+
+// psInner escapes s for the inside of a single-quoted PowerShell string.
+func psInner(s string) string {
+	q := psquote.Quote(s)
+	return q[1 : len(q)-1]
+}
+
 // updaterScript is the PowerShell the self-update task runs, outside the MSIX
 // container: close the app, install the new package, relaunch it, make sure it
 // stayed up, migrate the tray-icon visibility, then remove itself.
@@ -136,6 +166,8 @@ func applyUpdate(msixURL string) error {
 // %[6]s package name, %[7]s AUMID app id, %[8]s exe-name regex,
 // %[9]s exe base name without extension (for Get-Process), %[10]s vbs.
 func updaterScript(msixURL, pfn, logf, taskName, taskXML, pkgName, appID, exeRegex, procName, vbs string) string {
+	// These sit in the user's home folder, whose name can hold an apostrophe.
+	logf, taskXML, vbs = psInner(logf), psInner(taskXML), psInner(vbs)
 	return fmt.Sprintf(
 		"\"$(Get-Date -Format s) helper started: %[1]s\" | Out-File -FilePath '%[3]s' -Append\r\n"+
 			// Close the app OURSELVES before installing. Add-AppxPackage's

@@ -61,6 +61,7 @@ if ($brandCfg.serverUrl -and $brandCfg.serverUrl -notmatch '^https://[^/\s]+') {
 # would be offered OtherSync's own releases.
 foreach ($k in 'feedUrl','apiBase') {
     if (-not $brandCfg.$k) { throw "brand.json is missing '$k'" }
+    if ($brandCfg.$k -notmatch '^https://[^/\s]+') { throw "brand.json $k '$($brandCfg.$k)' must be an https:// address." }
     if ($brandCfg.$k -match 'github\.com/(repos/)?otherworld-dev/(OtherSync|Nimbo)(/|$)') {
         throw "brand.json $k '$($brandCfg.$k)' is OtherSync's own update address; point it at this partner's."
     }
