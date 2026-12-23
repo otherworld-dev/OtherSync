@@ -34,8 +34,10 @@ The build refuses a profile that still points at OtherSync's own.
 
 **Plain static files.** Set `apiBase` to the same address as `feedBaseUrl` in
 `partner.json`. The build then also writes a file called `releases`, in the shape
-the updater reads (GitHub's list of releases), so any https web server will do and
-nothing has to run on it. For each new version, upload to that one folder in this
+the updater reads (GitHub's list of releases), so an https web server that hands out plain files is enough and
+nothing has to run on it. It must serve a file with no extension (IIS needs a MIME
+type set for that, and for `.msix` and `.appinstaller`), and should not cache
+`releases`. For each new version, upload to that one folder in this
 order: the `.msix`, the `.appinstaller`, then `releases` last, replacing the old
 one. As soon as `releases` names a version, installed copies offer it. Pass
 `-NotesFile notes.md` to show release notes in the update prompt. Keep the previous

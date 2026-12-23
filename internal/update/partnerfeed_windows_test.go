@@ -55,7 +55,8 @@ func TestUpdaterReadsStaticPartnerFeed(t *testing.T) {
 	}
 	// Refused rather than written wrong: a short version would compare as
 	// older than the build it names, and the app must not fetch over http.
-	for _, bad := range [][]string{{"-Version", "0.5.0", "-BaseUrl", base}, {"-Version", "0.5.0.8", "-BaseUrl", "http://x.example"}} {
+	for _, bad := range [][]string{{"-Version", "0.5.0", "-BaseUrl", base}, {"-Version", "0.5.0.8", "-BaseUrl", "http://x.example"},
+		{"-Version", "0.5.0.8", "-BaseUrl", base + "/a b"}, {"-Version", "0.5.0.8", "-BaseUrl", base + "/(1)"}} { // the app refuses these addresses
 		if out, err := run(bad...); err == nil {
 			t.Errorf("%v was accepted: %s", bad, out)
 		}

@@ -22,6 +22,12 @@ if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "-Version '$Version' must
 if ($BaseUrl -notmatch '^https://[^/\s]+') { throw "-BaseUrl '$BaseUrl' must be an https:// address" }
 $base = $BaseUrl.TrimEnd('/')
 $msix = Get-Item -LiteralPath $MsixPath
+$url = "$base/" + [uri]::EscapeDataString($msix.Name)
+# The same characters as checkUpdateURL in restart_windows.go: the installed app
+# refuses an update whose address has any other.
+if ($url -cnotmatch '^https://[A-Za-z0-9\-._~:/?#\[\]&+,;=%]+$') {
+    throw "the download address '$url' has characters the app refuses. Use a -BaseUrl of plain letters, digits and - . _ (or percent-encode the rest)."
+}
 $notes = ""
 if ($NotesFile) { $notes = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $NotesFile)) }
 
@@ -35,7 +41,7 @@ $release = [ordered]@{
     published_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     assets       = @([ordered]@{
         name                 = $msix.Name
-        browser_download_url = "$base/" + [uri]::EscapeDataString($msix.Name)
+        browser_download_url = $url
         size                 = $msix.Length
     })
 }

@@ -70,6 +70,8 @@ foreach ($k in 'feedUrl','apiBase') {
 # the "releases" file the updater reads there (make-releases.ps1).
 $staticFeed = $brandCfg.apiBase.TrimEnd('/') -eq $cfg.feedBaseUrl.TrimEnd('/')
 
+if ($NotesFile -and -not $staticFeed) { Write-Warning "-NotesFile is only used with static hosting; put the notes on the GitHub release instead." }
+
 # Make Go + windres reachable even if not on PATH.
 function Ensure-Tool($exe, $candidates) {
     if (Get-Command $exe -ErrorAction SilentlyContinue) { return }
