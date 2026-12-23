@@ -133,7 +133,12 @@ func TestPostRevertMarksSurviveOtherAccounts(t *testing.T) {
 		go func() { defer wg.Done(); _ = d.MarkPostRevert(string(rune('A'+i)) + "x") }()
 	}
 	wg.Wait()
-	if got := d.LoadPostRevert(); len(got) != 20 {
-		t.Errorf("%d marks left, want 20: %v", len(got), got)
+	for i := 0; i < 20; i++ {
+		if d.IsPostRevert(string(rune('a' + i))) {
+			t.Errorf("%c is still marked", 'a'+i)
+		}
+		if !d.IsPostRevert(string(rune('A'+i)) + "x") {
+			t.Errorf("%cx lost its mark", 'A'+i)
+		}
 	}
 }
