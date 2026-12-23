@@ -344,6 +344,7 @@ func (e *Engine) moveFolders(ctx context.Context, st *state.Store, p *Pair, base
 		h     folderHold
 	}
 	seen := make(map[string]bool) // From of every folder looked at
+	shared := sharedFolder(p.LocalDir, base, remote)
 	for round := true; round; {
 		round = false
 		finds := engine.FindFolderMoves(base, remote, local, func(rel string, b engine.BaselineState) bool {
@@ -374,8 +375,24 @@ func (e *Engine) moveFolders(ctx context.Context, st *state.Store, p *Pair, base
 			if _, ok := within(m.From); ok {
 				continue
 			}
+			if m.To != "" && shared(m.From) {
+				continue // it may be here by the other name (keepShared)
+			}
 			h, known := e.folderHold(pk, m.From)
 			if !m.Whole() {
+				if known && h.kind == holdRetry {
+					// It waited for another try, and by now too much in it was
+					// edited to be sure of it. One by one then, and the old
+					// copies stay until the server has the new ones.
+					to := m.To
+					if l, here := local[h.to]; to == "" && here && l.IsDir {
+						to = h.to
+					}
+					if to != "" {
+						h = folderHold{kind: holdRefused, to: to}
+						e.setFolderHold(pk, m.From, h)
+					}
+				}
 				if known && h.kind == holdRefused {
 					seen[m.From] = true
 				}
@@ -663,7 +680,8 @@ func (e *Engine) parentGone(root, rel string) bool {
 }
 
 // forgetSettledFolders drops the holds of folders that are back on disk or that
-// the baseline no longer has.
+// the baseline no longer has. Not one that waits to take the server's capitals:
+// that folder is here by its old name all along, and takeServerCapitals ends it.
 func (e *Engine) forgetSettledFolders(st *state.Store, pk, root string) error {
 	holds := e.folderHoldsFor(pk)
 	if len(holds) == 0 {
@@ -678,6 +696,9 @@ func (e *Engine) forgetSettledFolders(st *state.Store, pk, root string) error {
 		return err
 	}
 	for from, h := range holds {
+		if h.kind == holdCapitals {
+			continue
+		}
 		_, tracked := rows[from]
 		if _, here := localDirNamed(root, from, []string{h.to}); here || !tracked {
 			e.clearFolderHold(pk, from)

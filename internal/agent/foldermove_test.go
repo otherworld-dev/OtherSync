@@ -1543,3 +1543,378 @@ func TestSpellingsThatPointAtEachOther(t *testing.T) {
 		t.Errorf("spelled %q", got)
 	}
 }
+
+// The server's new capitals wait on an open file. That the folder is still here
+// under its old name is what such a wait looks like, not its end: another folder
+// going in the same batch must not end it, or the folder was deleted here with
+// work in it that was never sent.
+func TestAnotherFolderDoesNotEndTheWaitForCapitals(t *testing.T) {
+	const n = 40
+	for _, how := range []string{"nothing", "delete", "move"} {
+		t.Run(how, func(t *testing.T) {
+			r := newMoveRig(t, n, map[string]davNode{
+				"Third":       {isDir: true, etag: "e-t", fileid: "t"},
+				"Third/a.txt": {etag: "e-ta", body: "a", fileid: "ta"},
+			})
+			r.watched()
+			open, err := os.Open(r.abs(bigFile("Big", 0)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer open.Close()
+			if os.Rename(r.abs("Big"), r.abs("Big2")) == nil {
+				_ = os.Rename(r.abs("Big2"), r.abs("Big"))
+				t.Skip("this system renames a folder with an open file")
+			}
+			r.newCapitals(n)
+			r.onePass("poll")
+			if h, ok := r.e.folderHold(r.pk, "Big"); !ok || h.kind != holdCapitals {
+				t.Fatalf("not waiting: %+v", h)
+			}
+			writeLocal(t, r.p.LocalDir, "Big/sub/mynew.txt", "never sent")
+			writeLocal(t, r.p.LocalDir, bigFile("Big", 1), "my edit")
+			r.quick("Big/sub/mynew.txt", bigFile("Big", 1), "Big/sub")
+			open.Close()
+			batch := []string{"Big"}
+			switch how {
+			case "delete":
+				if err := os.RemoveAll(r.abs("Third")); err != nil {
+					t.Fatal(err)
+				}
+				batch = append(batch, "Third")
+			case "move":
+				r.rename("Third", "Fourth")
+				batch = append(batch, "Third", "Fourth")
+			}
+			r.quick(batch...)
+			if b, _ := os.ReadFile(r.abs("Big/sub/mynew.txt")); string(b) != "never sent" {
+				t.Fatalf("the unsent file here: %q", b)
+			}
+			r.onePass("poll")
+			r.full()
+			r.full()
+			for rel, want := range map[string]string{"BIG/sub/mynew.txt": "never sent", bigFile("BIG", 1): "my edit"} {
+				if b, _ := os.ReadFile(r.abs(rel)); string(b) != want {
+					t.Errorf("%s here: %q", rel, b)
+				}
+				if node, _ := r.f.node(rel); node.body != want {
+					t.Errorf("%s on the server: %q", rel, node.body)
+				}
+			}
+			r.wantSettled()
+		})
+	}
+}
+
+// A quick pass hears that the server no longer has a folder that is still here.
+// It only asked about a few names, so it can't tell a deletion from a rename.
+func TestAFolderTheServerLostIsForAFullPass(t *testing.T) {
+	const n = 40
+	t.Run("new capitals", func(t *testing.T) {
+		r := newMoveRig(t, n, nil)
+		if !sameOnDisk(r.abs("Big"), r.abs("BIG")) {
+			t.Skip("this disk keeps the two names apart")
+		}
+		r.newCapitals(n)
+		writeLocal(t, r.p.LocalDir, "Big/mynew.txt", "never sent")
+		r.quick("Big/mynew.txt", "Big")
+		r.full()
+		if b, _ := os.ReadFile(r.abs("BIG/mynew.txt")); string(b) != "never sent" {
+			t.Errorf("here: %q", b)
+		}
+		if node, _ := r.f.node("BIG/mynew.txt"); node.body != "never sent" {
+			t.Errorf("on the server: %q", node.body)
+		}
+		if d := r.f.deletePaths(); len(d) > 0 {
+			t.Errorf("deleted %v", d)
+		}
+		r.wantSettled()
+	})
+	t.Run("really deleted", func(t *testing.T) {
+		r := newMoveRig(t, 4, nil)
+		r.f.delNode("Big")
+		r.f.delNode("Big/sub")
+		for i := 0; i < 4; i++ {
+			r.f.delNode(bigFile("Big", i))
+		}
+		r.touchServer("")
+		r.quick("Big")
+		if _, err := os.Stat(r.abs("Big")); err == nil {
+			t.Error("a folder deleted on the server is still here")
+		}
+		r.wantSettled()
+	})
+}
+
+// While a failed MOVE waits, so much in the folder is edited that it no longer
+// counts as the same one. Its files go one by one, and the old copies are all
+// the server has until it takes the new ones.
+func TestEditsWhileAMoveWaitsKeepTheOldCopies(t *testing.T) {
+	const n = 20
+	for _, edited := range []int{5, n} {
+		t.Run(fmt.Sprint(edited), func(t *testing.T) {
+			r := newMoveRig(t, n, nil)
+			r.watched()
+			r.f.onMOVE = func(from, _ string) (int, bool) {
+				if from == "Big" {
+					return 423, false
+				}
+				return 0, true
+			}
+			r.rename("Big", "Moved")
+			r.quick("Big", "Moved")
+			for i := 0; i < edited; i++ {
+				writeLocal(t, r.p.LocalDir, bigFile("Moved", i), fmt.Sprint("edited here ", i))
+			}
+			r.f.failPUT = func(string) int { return 507 }
+			r.expire("Big")
+			r.quick("Big", "Moved")
+			r.full()
+			r.full()
+			for i := 0; i < n; i++ {
+				_, old := r.f.node(bigFile("Big", i))
+				if _, now := r.f.node(bigFile("Moved", i)); !old && !now {
+					t.Fatalf("the server has no copy of file %d", i)
+				}
+			}
+			r.f.failPUT = nil
+			for i := 0; i < 3; i++ {
+				r.full()
+			}
+			for i := 0; i < n; i++ {
+				want := fmt.Sprint("big ", i)
+				if i < edited {
+					want = fmt.Sprint("edited here ", i)
+				}
+				if node, _ := r.f.node(bigFile("Moved", i)); node.body != want {
+					t.Errorf("file %d on the server: %q", i, node.body)
+				}
+			}
+			if _, ok := r.f.node("Big"); ok {
+				t.Error("the old folder is still on the server")
+			}
+			r.wantSettled()
+		})
+	}
+}
+
+// The server keeps refusing a folder's new capitals, which is shown in "Can't
+// sync". That isn't something unsent: the folder around it can still be deleted.
+func TestDeletingTheFolderAroundRefusedCapitals(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	if !sameOnDisk(r.abs("Big"), r.abs("BIG")) {
+		t.Skip("this disk keeps the two names apart")
+	}
+	r.watched()
+	r.f.onMOVE = func(string, string) (int, bool) { return 403, false }
+	r.rename("Big/sub", "Big/SUB")
+	r.quick("Big/sub", "Big/SUB")
+	if len(r.e.refusedCapitals(r.pk)) != 1 {
+		t.Fatal("the refusal isn't shown")
+	}
+	if err := os.RemoveAll(r.abs("Big")); err != nil {
+		t.Fatal(err)
+	}
+	r.quick("Big/SUB", "Big")
+	if _, ok := r.f.node("Big"); ok {
+		t.Error("the deletion never reached the server")
+	}
+	r.full()
+	if got := r.e.refusedCapitals(r.pk); len(got) > 0 {
+		t.Errorf("still shown: %+v", got)
+	}
+	r.wantSettled()
+}
+
+// twins puts two names on the server and records both, while this disk has one
+// item, spelled one, holding here.
+func (r *moveRig) twins(nodes map[string]davNode, one, two string, here map[string]string) {
+	r.t.Helper()
+	if !sameOnDisk(r.abs("Big"), r.abs("BIG")) {
+		r.t.Skip("this disk keeps the two names apart")
+	}
+	for rel, body := range here {
+		writeLocal(r.t, r.p.LocalDir, rel, body)
+	}
+	var rows []engine.BaselineState
+	for rel, node := range nodes {
+		r.f.setNode(rel, node)
+		b := engine.BaselineState{Path: rel, IsDir: node.isDir, RemoteETag: node.etag, RemoteFileID: node.fileid}
+		if !node.isDir {
+			sum := sha1.Sum([]byte(node.body))
+			b.LocalSize, b.ContentSHA1 = int64(len(node.body)), hex.EncodeToString(sum[:])
+			fi, err := os.Stat(r.abs(rel))
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			b.LocalMTimeNanos = fi.ModTime().UnixNano()
+			if got, _ := os.ReadFile(r.abs(rel)); string(got) != node.body {
+				b.LocalMTimeNanos -= int64(time.Hour) // written before the other one
+			}
+		}
+		rows = append(rows, b)
+	}
+	if err := r.st.UpsertBaselineBatch(r.pk, rows); err != nil {
+		r.t.Fatal(err)
+	}
+	r.touchServer("")
+}
+
+// Of two names that are one item here, the server drops the one this disk
+// spells it with. The other one stays on the server, and its content too.
+func TestTheServerDropsTheSpellingWeHave(t *testing.T) {
+	for _, pass := range []string{"full", "poll", "quick"} {
+		for _, kind := range []string{"folder", "file"} {
+			for _, same := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, %s, same=%v", pass, kind, same), func(t *testing.T) {
+					theirs := "the other one's"
+					mine := theirs
+					if !same {
+						mine = "the dropped one's"
+					}
+					one, two, in := "Docs.txt", "docs.txt", ""
+					nodes := map[string]davNode{}
+					if kind == "folder" {
+						one, two, in = "Docs", "docs", "/a.txt"
+						nodes[one] = davNode{isDir: true, etag: "D", fileid: "D"}
+						nodes[two] = davNode{isDir: true, etag: "d", fileid: "d"}
+					}
+					nodes[one+in] = davNode{etag: "Da", body: mine, fileid: "Da"}
+					nodes[two+in] = davNode{etag: "da", body: theirs, fileid: "da"}
+					r := newMoveRig(t, 4, nil)
+					r.twins(nodes, one, two, map[string]string{one + in: mine})
+					r.f.delNode(one + in)
+					r.f.delNode(one)
+					r.touchServer("")
+					if pass == "quick" {
+						r.e.askedByName.Store(filepath.Clean(r.abs(one)), struct{}{})
+						batch := []string{one}
+						if in != "" {
+							batch = append(batch, one+in)
+						}
+						r.quick(batch...)
+					} else {
+						r.onePass(pass)
+					}
+					for i := 0; i < 3; i++ {
+						r.full()
+					}
+					if node, ok := r.f.node(two + in); !ok || node.body != theirs {
+						t.Errorf("the one that stayed is %q on the server (there: %v)", node.body, ok)
+					}
+					if d := r.f.deletePaths(); len(d) > 0 {
+						t.Errorf("deleted on the server: %v", d)
+					}
+					if got := dirNames(t, r.p.LocalDir); !strings.Contains(got, two) {
+						t.Errorf("here: %s", got)
+					}
+					// What was here is still somewhere, whichever way it was settled.
+					found := false
+					_ = filepath.WalkDir(r.p.LocalDir, func(p string, d os.DirEntry, err error) error {
+						if err == nil && !d.IsDir() {
+							b, _ := os.ReadFile(p)
+							found = found || string(b) == mine
+						}
+						return nil
+					})
+					if !found {
+						t.Errorf("%q is gone from this disk", mine)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Two folders on the server that are one here, each with a file the other
+// lacks. The one folder here holds both files, and neither is missing.
+func TestTwoServerFoldersInOneHere(t *testing.T) {
+	nodes := map[string]davNode{
+		"Docs":           {isDir: true, etag: "D", fileid: "D"},
+		"docs":           {isDir: true, etag: "d", fileid: "d"},
+		"Docs/a.txt":     {etag: "Da", body: "a", fileid: "Da"},
+		"docs/b.txt":     {etag: "db", body: "b", fileid: "db"},
+		"docs/sub":       {isDir: true, etag: "ds", fileid: "ds"},
+		"docs/sub/c.txt": {etag: "dc", body: "c", fileid: "dc"},
+	}
+	files := map[string]string{"Docs/a.txt": "a", "Docs/b.txt": "b", "Docs/sub/c.txt": "c"}
+	check := func(t *testing.T, r *moveRig) {
+		t.Helper()
+		for rel, want := range nodes {
+			if got, ok := r.f.node(rel); !ok || got.body != want.body {
+				t.Errorf("%s on the server: %q (there: %v)", rel, got.body, ok)
+			}
+		}
+		for rel, want := range files {
+			if b, _ := os.ReadFile(r.abs(rel)); string(b) != want {
+				t.Errorf("%s here: %q", rel, b)
+			}
+		}
+		if r.f.moveCount() > 0 || len(r.f.deletePaths()) > 0 {
+			t.Errorf("MOVEs %v, deleted %v", r.f.moveLog(), r.f.deletePaths())
+		}
+	}
+	for _, known := range []bool{true, false} {
+		for _, first := range []string{"full", "poll", "quick"} {
+			t.Run(fmt.Sprintf("known=%v, %s", known, first), func(t *testing.T) {
+				r := newMoveRig(t, 4, nil)
+				if known {
+					r.twins(nodes, "Docs", "docs", files)
+				} else {
+					if !sameOnDisk(r.abs("Big"), r.abs("BIG")) {
+						t.Skip("this disk keeps the two names apart")
+					}
+					for rel, node := range nodes {
+						r.f.setNode(rel, node)
+					}
+					r.touchServer("")
+					r.onePass("poll")
+				}
+				for i := 0; i < 3; i++ {
+					if first == "quick" {
+						r.quick("Docs", "Docs/a.txt", "Docs/b.txt", "Docs/sub", "Docs/sub/c.txt")
+					} else {
+						r.onePass(first)
+					}
+				}
+				r.full()
+				r.onePass("poll")
+				r.full()
+				check(t, r)
+			})
+		}
+	}
+	// One of the server's folders loses a file that the other one has as well.
+	for _, pass := range []string{"full", "poll"} {
+		t.Run("a file dropped from one, "+pass, func(t *testing.T) {
+			r := newMoveRig(t, 4, nil)
+			with := map[string]davNode{"docs/a.txt": {etag: "da", body: "a", fileid: "da"}}
+			for rel, node := range nodes {
+				with[rel] = node
+			}
+			r.twins(with, "Docs", "docs", files)
+			r.f.delNode("Docs/a.txt")
+			r.touchServer("Docs", "")
+			r.onePass(pass)
+			r.full()
+			r.full()
+			if b, _ := os.ReadFile(r.abs("Docs/a.txt")); string(b) != "a" {
+				t.Errorf("here: %q", b)
+			}
+			if _, ok := r.f.node("docs/a.txt"); !ok {
+				t.Error("the other folder's file was deleted on the server")
+			}
+		})
+	}
+	// Someone renames a file here. It arrives under its new name.
+	t.Run("a rename here", func(t *testing.T) {
+		r := newMoveRig(t, 4, nil)
+		r.twins(nodes, "Docs", "docs", files)
+		r.rename("Docs/b.txt", "Docs/new.txt")
+		r.full()
+		r.full()
+		if n, _ := r.f.node("Docs/new.txt"); n.body != "b" {
+			t.Errorf("on the server: %q", n.body)
+		}
+	})
+}

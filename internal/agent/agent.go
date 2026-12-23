@@ -4635,6 +4635,8 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	// A folder whose move or deletion isn't settled yet is left alone by every
 	// pass until it is (foldermove.go).
 	actions, heldBack := e.dropHeldFolders(PairKey(p.LocalDir, p.RemoteRoot), actions, fullScan)
+	actions, left := keepShared(p.LocalDir, actions, base, remote)
+	heldBack = append(heldBack, left...)
 
 	// Filter out files the server forbids (flagged for the UI) and files the user
 	// blacklisted (dropped silently).
@@ -4651,6 +4653,11 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		ignored = append(ignored, rel)
 		return true
 	})
+	notSent := append([]string(nil), ignored...)
+	for _, b := range blocked {
+		notSent = append(notSent, b.Path)
+	}
+	// Shown with the blocked files, but not unsent: what is in them syncs.
 	blocked = append(blocked, e.refusedCapitals(PairKey(p.LocalDir, p.RemoteRoot))...)
 	// A full reconcile is authoritative (replace the list); a scoped/delta sync only
 	// saw a few paths, so it merges its finds in without clearing the rest.
@@ -4900,7 +4907,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 
 	e.status("Syncing…")
 	// Not in the plan although the server still needs them (transfer.Executor.Unsent).
-	unsent := append(append(append(append([]string(nil), heldUploads...), laneHeld...), skippedDamaged...), ignored...)
+	unsent := append(append(append(append([]string(nil), heldUploads...), laneHeld...), skippedDamaged...), notSent...)
 	e.conflictMu.Lock()
 	for _, c := range e.conflicts[p.LocalDir] {
 		if c.RemoteRoot == p.RemoteRoot {
@@ -4908,9 +4915,6 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		}
 	}
 	e.conflictMu.Unlock()
-	for _, b := range blocked {
-		unsent = append(unsent, b.Path)
-	}
 	relocated := e.relocatedFolders(pk)
 	var probMu sync.Mutex
 	var problems []string    // paths whose action failed — they poison dir-etag stamping
@@ -5201,6 +5205,21 @@ func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (stat
 			e.noteScanFailure(ctx, err)
 			return transfer.Stats{}, err
 		}
+	}
+
+	// What the server lost and is still here as last synced would be deleted now.
+	var lost []string
+	for rel, b := range base {
+		l, here := local[rel]
+		if _, there := remote[rel]; here && !there && (b.IsDir && l.IsDir || unchangedSinceSynced(l, b)) && !e.inHeld(pk, rel) {
+			lost = append(lost, rel)
+		}
+	}
+	if unsure, err := e.unsureLost(ctx, st, p, lost, base); err != nil {
+		e.noteScanFailure(ctx, err)
+		return transfer.Stats{}, err
+	} else if unsure {
+		return e.SyncOnce(ctx, p)
 	}
 
 	actions := planPaths(base, remote, local, func(rel string) (string, error) {
