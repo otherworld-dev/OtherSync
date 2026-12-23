@@ -19,7 +19,8 @@
 # the partner's signing cert (subject = partner.json publisher) in
 # Cert:\CurrentUser\My. A CLEAN git working tree for the files it mutates.
 param(
-    [Parameter(Mandatory = $true)][string]$Partner
+    [Parameter(Mandatory = $true)][string]$Partner,
+    [string]$NotesFile = ""   # release notes for the partner's update prompt (static hosting only)
 )
 $ErrorActionPreference = "Stop"
 $here    = $PSScriptRoot                                       # packaging/whitelabel
@@ -55,6 +56,18 @@ if ($brandCfg.lockServer -and -not $brandCfg.serverUrl) {
 if ($brandCfg.serverUrl -and $brandCfg.serverUrl -notmatch '^https://[^/\s]+') {
     throw "brand.json serverUrl '$($brandCfg.serverUrl)' must be an https:// address."
 }
+
+# The update addresses must be the partner's. Left at the stock ones, their users
+# would be offered OtherSync's own releases.
+foreach ($k in 'feedUrl','apiBase') {
+    if (-not $brandCfg.$k) { throw "brand.json is missing '$k'" }
+    if ($brandCfg.$k -match 'github\.com/(repos/)?otherworld-dev/(OtherSync|Nimbo)(/|$)') {
+        throw "brand.json $k '$($brandCfg.$k)' is OtherSync's own update address; point it at this partner's."
+    }
+}
+# apiBase = feedBaseUrl means plain static hosting: the build then also writes
+# the "releases" file the updater reads there (make-releases.ps1).
+$staticFeed = $brandCfg.apiBase.TrimEnd('/') -eq $cfg.feedBaseUrl.TrimEnd('/')
 
 # Make Go + windres reachable even if not on PATH.
 function Ensure-Tool($exe, $candidates) {
@@ -133,20 +146,35 @@ try {
     $builtMsix = Join-Path $msix "Nimbo.msix"
     if (-not (Test-Path $builtMsix)) { throw "package.ps1 did not produce Nimbo.msix" }
 
-    # 5) App Installer feed, named for the partner's package + their hosting.
-    & (Join-Path $msix "make-appinstaller.ps1") -Name $cfg.identityName -BaseUrl $cfg.feedBaseUrl -Publisher $cfg.publisher
+    # 5) App Installer feed, named for the partner's package + their hosting. The
+    #    MSIX has its version in its name, so publishing a new one never changes a
+    #    file somebody is part-way through downloading.
+    . (Join-Path $msix "rev-common.ps1")
+    $version = "$(Get-BaseVersion).$((Get-Content (Join-Path $msix '.build-rev') -Raw).Trim())"
+    $msixName = "$($cfg.identityName)-$version"
+    & (Join-Path $msix "make-appinstaller.ps1") -Name $cfg.identityName -BaseUrl $cfg.feedBaseUrl -Publisher $cfg.publisher -Version $version -MsixFileName $msixName
     $builtFeed = Join-Path $msix "$($cfg.identityName).appinstaller"
 
     # 6) Collect artifacts under the profile's dist/ (gitignored).
     $dist = Join-Path $profileDir "dist"
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
-    Copy-Item -Force $builtMsix (Join-Path $dist "$($cfg.identityName).msix")
+    Copy-Item -Force $builtMsix (Join-Path $dist "$msixName.msix")
     Copy-Item -Force $builtFeed (Join-Path $dist "$($cfg.identityName).appinstaller")
+
+    if ($staticFeed) {
+        & (Join-Path $here "make-releases.ps1") -Version $version -BaseUrl $cfg.feedBaseUrl `
+            -MsixPath (Join-Path $dist "$msixName.msix") -DisplayName $cfg.displayName -OutDir $dist -NotesFile $NotesFile
+    }
 
     Write-Host ""
     Write-Host "Built partner package -> $dist"
     Get-ChildItem $dist | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize | Out-String | Write-Host
-    Write-Host "Host both files at $($cfg.feedBaseUrl)/ and first-install via:"
+    if ($staticFeed) {
+        Write-Host "Upload to $($cfg.feedBaseUrl)/ in this order: $msixName.msix, $($cfg.identityName).appinstaller, releases."
+    } else {
+        Write-Host "Attach $msixName.msix to a release at $($brandCfg.apiBase), and host the .appinstaller at $($cfg.feedBaseUrl)/."
+    }
+    Write-Host "First install via:"
     Write-Host "  Add-AppxPackage -AppInstallerFile `"$($cfg.feedBaseUrl)/$($cfg.identityName).appinstaller`""
 }
 finally {

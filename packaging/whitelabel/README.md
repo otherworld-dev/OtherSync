@@ -21,11 +21,33 @@ Then:
 
 It swaps in the brand, regenerates the icons from the accent, patches the MSIX
 manifest identity, builds + signs with their cert, writes the `.appinstaller`, and
-drops `<Name>.msix` + `<Name>.appinstaller` into `partners/<slug>/dist/` (gitignored)
+drops `<Name>-<version>.msix` + `<Name>.appinstaller` into `partners/<slug>/dist/` (gitignored)
 — then restores the stock source files via `git checkout`, so a stock release is
 never left with partner branding. Needs a clean working tree for the stock files it
 touches. See `partners/example/` for a template. (The offline Setup.exe isn't
 automated yet — that's still the manual `build-exe-installer.ps1` path.)
+
+## Hosting the updates
+
+`feedUrl` and `apiBase` in `brand.json` decide where the app looks for updates.
+The build refuses a profile that still points at OtherSync's own.
+
+**Plain static files.** Set `apiBase` to the same address as `feedBaseUrl` in
+`partner.json`. The build then also writes a file called `releases`, in the shape
+the updater reads (GitHub's list of releases), so any https web server will do and
+nothing has to run on it. For each new version, upload to that one folder in this
+order: the `.msix`, the `.appinstaller`, then `releases` last, replacing the old
+one. As soon as `releases` names a version, installed copies offer it. Pass
+`-NotesFile notes.md` to show release notes in the update prompt. Keep the previous
+`.msix` for a while, for anybody part-way through downloading it. The files are
+public to anybody with the address, and the server's log sees the users' IP
+addresses.
+
+**A public GitHub repo.** Set `apiBase` to `https://api.github.com/repos/<owner>/<repo>`
+and attach the `.msix` to a release tagged `v<version>`. No `releases` file is made.
+
+The address is built into the app: moving the feed later needs a new build, sent out
+from the old address first.
 
 The manual steps below are what it does under the hood (useful for a one-off or to
 debug a single step).
