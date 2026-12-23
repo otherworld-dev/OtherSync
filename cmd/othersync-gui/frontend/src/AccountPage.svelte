@@ -11,24 +11,33 @@
   import FolderPicker from "./FolderPicker.svelte";
   import { planChanges, planEmpty, asksKeepOrDelete, freedBytes, downloadBytes, fmtSize } from "./folderSelection";
   import { needsAttention, sidebarClashes, type AccountEntry } from "./accounts";
+  import type { Mode } from "./syncmode";
 
   let {
     acct,
     accounts,
     policy,
     brandName,
-    syncMode,
     folderRefresh = 0,
+    onDemandSupported = false,
+    pendingMode = "",
+    onMode,
+    modeHelp = "",
   }: {
     acct: AccountEntry;
     accounts: AccountEntry[];
-    policy: { allowSignOut: boolean };
+    policy: { allowSignOut: boolean; lockSyncMode: boolean };
     brandName: string;
-    // File availability is app-wide and owned by the parent; the folder views
-    // follow it. folderRefresh is bumped by the parent when a mode switch
-    // finishes, which can change the folder list without changing the mode.
-    syncMode: string;
+    // Bumped by the parent when a mode switch finishes, which can change the
+    // folder list without changing the mode.
     folderRefresh?: number;
+    // File availability: this account's own mode comes with acct. The parent
+    // runs a change (onMode) over the whole window; until it is made or turned
+    // down, pendingMode is what the control shows.
+    onDemandSupported?: boolean;
+    pendingMode?: "" | Mode;
+    onMode: (mode: Mode) => void;
+    modeHelp?: string; // help page address, "" = none
   } = $props();
 
   // The account this page acts on, read once. The parent re-creates the page
@@ -41,6 +50,10 @@
   // An account with no running engine (needs signing in again, or failed to
   // start) shows its folders from disk, read-only.
   const readOnly = $derived(!acct.running);
+
+  // Derived, so the 3 s account-list refresh (a new acct object each time) only
+  // counts as a change when the mode did change.
+  const syncMode = $derived(acct.syncMode);
 
   type Entry = { name: string; path: string; isDir: boolean };
   // The guard fields are optional because they ride on PairDTO without a
@@ -434,8 +447,22 @@
   </div>
 {/if}
 
+{#if onDemandSupported}
+  <div class="field">
+    <label for={"mode-" + acctId}>File availability</label>
+    <p class="fhint" id={"modehint-" + acctId}>Live keeps every file you sync on your disk. Virtual file system shows this whole account as online-only files in its sync folder and downloads each one when you open it. Your other accounts aren't affected.{#if modeHelp} <button class="link" onclick={() => App.OpenURL(modeHelp)}>Which should I pick?</button>{/if}</p>
+    <select id={"mode-" + acctId} aria-describedby={"modehint-" + acctId} value={pendingMode || syncMode}
+            onchange={(e) => onMode(e.currentTarget.value as Mode)}
+            disabled={readOnly || policy.lockSyncMode || !!pendingMode || !!acct.switching}>
+      <option value="live">Live file system</option>
+      <option value="ondemand">Virtual file system</option>
+    </select>
+    {#if policy.lockSyncMode}<p class="managed">🔒 Set by your organisation.</p>{/if}
+  </div>
+{/if}
+
 {#if readOnly}
-  <p class="fhint ronote">This account isn't syncing right now. Sign in again to change its folders.</p>
+  <p class="fhint ronote">This account isn't syncing right now. Sign in again to change its folders or file availability.</p>
 {:else}
   <div class="field">
     <label for={"basedir-" + acctId}>Sync folder location</label>
@@ -447,7 +474,7 @@
 {#if syncMode === "ondemand"}
   <!-- On-demand mode: the whole account is virtual; the list below pins folders, it doesn't pick what syncs. -->
   <div class="row"><h3>Virtual file system</h3></div>
-  <p class="fhint">Your whole Nextcloud account is in your sync folder. Files stay online-only and download when you open them. To copy chosen folders to this PC as ordinary files instead, switch <b>File availability</b> to <b>Live file system</b> on the <b>Sync</b> page.</p>
+  <p class="fhint">Your whole Nextcloud account is in your sync folder. Files stay online-only and download when you open them. To copy chosen folders to this PC as ordinary files instead, switch <b>File availability</b> above to <b>Live file system</b>.</p>
   <div class="logrow"><button class="primary small" onclick={() => App.OpenFolder(baseDir)} disabled={!baseDir}>Open sync folder</button></div>
 
   {#if !readOnly}
@@ -474,12 +501,12 @@
              held back so neither account uploads the other's files, and
              resumes once one of them uses a different folder. -->
         <div class="freeze">
-          <div class="freezehead">⚠ Not syncing — another account uses this folder</div>
+          <div class="freezehead">⚠ Not syncing{syncMode === "live" ? " — another account uses this folder" : ""}</div>
           <p class="freezewhy">{p.heldReason}</p>
-          <p class="freezewhat">
+          {#if syncMode === "live"}<p class="freezewhat">
             Nothing in <b>{localName(p.localDir)}</b> was changed. Give one of the accounts a
             different folder (remove this one and add it again elsewhere) and syncing resumes.
-          </p>
+          </p>{/if}
         </div>
       {/if}
       {#if p.frozen}
@@ -825,6 +852,7 @@ SHA-256: {localTest.fingerprint}</pre>
   .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; max-width: 340px; }
   .field label { font-size: 12px; color: var(--fg2); }
   .field input { padding: 7px 8px; border: 1px solid var(--border-2); border-radius: 5px; background: var(--bg); color: var(--fg); }
+  .field select { padding: 7px 8px; border: 1px solid var(--border-2); border-radius: 5px; font-size: 13px; max-width: 240px; background: var(--bg); color: var(--fg); }
   .check { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-bottom: 12px; }
   button { font-size: 13px; }
   .primary { padding: 8px 14px; border: none; border-radius: 6px; background: var(--accent); color: var(--on-accent); cursor: pointer; }

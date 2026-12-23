@@ -17,6 +17,12 @@ export type AccountEntry = {
   sidebarAuto: string;
   sidebarLabel: string;
   sidebarShown: boolean;
+  // File availability, "live" or "ondemand" ("" = couldn't be read), and the
+  // change being made to it, if any, with its progress (see syncmode.ts).
+  syncMode: string;
+  switching: string; // "" | "scan" | "convert" | "revert" | "switch"
+  switchDone: number;
+  switchTotal: number;
 };
 
 export type AppPage = "sync" | "exclusions" | "appearance" | "general";

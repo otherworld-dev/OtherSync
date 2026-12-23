@@ -4,8 +4,10 @@
   import { ask, tell } from "./dialogs.svelte";
   import { Events } from "@wailsio/runtime";
   import AccountPage from "./AccountPage.svelte";
+  import ModeSwitch from "./ModeSwitch.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
   import { initialSelection, nextSelection, needsAttention, type AccountEntry, type AppPage, type Selection } from "./accounts";
+  import { anyLive, finishedSwitches, type Mode } from "./syncmode";
 
   let brandName = $state("OtherSync");
   let brandCompany = $state("Otherworld Dev Ltd");
@@ -184,6 +186,7 @@
     // move an open account page to another account; the next refresh retries.
     const list = await App.ListAccounts();
     if (!list) return;
+    if (finishedSwitches(accounts, list).length) folderRefresh++;
     accounts = list;
     sel = sel === null ? initialSelection(accounts, pendingTab) : nextSelection(accounts, sel);
   }
@@ -192,7 +195,7 @@
   // Setup for a new account runs in the sign-in window and sets its folder
   // (and maybe the mode) there. An open account page loaded before that, so it
   // showed the folder from before setup until it was reopened.
-  Events.On("setup:done", () => { loadAccounts(); refreshModeAndFolders(); });
+  Events.On("setup:done", () => { loadAccounts(); folderRefresh++; });
 
   let autoSupported = $state(false), auto = $state(false);
   (async () => { autoSupported = await App.AutostartSupported(); auto = await App.AutostartEnabled(); })();
@@ -249,177 +252,21 @@
     if (await App.SetCustomAccent(customPick)) customAccent = customPick;
   }
 
+  // File availability is each account's own, chosen on its page. ModeSwitch
+  // runs the change and its dialogs over the whole window; pendingMode is the
+  // choice it is acting on.
   let onDemandSupported = $state(false);
-  let syncMode = $state("live");
-  let syncModeBusy = $state(false);
-  // Bumped when a mode switch finishes: the account page reloads its folders
-  // on it as well as on syncMode, since the folder list can change at the end
-  // of a switch without the mode changing again.
+  (async () => { onDemandSupported = await App.OnDemandSupported(); })();
+  let modeSwitch = $state<ModeSwitch | null>(null);
+  let pendingMode = $state<{ acct: string; mode: Mode } | null>(null);
+  // Bumped when an account's switch finishes: the account page reloads its
+  // folders on it as well as on the mode, since the folder list can change at
+  // the end of a switch without the mode changing again.
   let folderRefresh = $state(0);
 
-  (async () => { onDemandSupported = await App.OnDemandSupported(); syncMode = await App.GetSyncMode(); })();
-  // Switching to virtual files over a folder that already holds files needs the
-  // adopt pass, so the files already on disk stay put instead of being left
-  // outside the placeholder system. Scan first, show the cost, then confirm.
-  //
-  // The scan crawls the whole account and can run for MINUTES on a big one, so
-  // it gets a blocking overlay the moment it starts — with a moving folder
-  // count (via the diag poll) so a long crawl doesn't read as a hang — and a
-  // Cancel that aborts the crawl server-side. Nothing changes until confirm.
-  let adopt: any = $state(null);
-  let scanning = $state(false);
-  let scanCancelled = false;
-  // Leaving VFS gets the mirror treatment: instant local scan -> forecast
-  // dialog (files converted back in place, online-only re-download cost) ->
-  // background revert with overlay. revert holds the forecast; null = closed.
-  let revert: any = $state(null);
-  async function saveSyncMode() {
-    if (syncMode === "live") {
-      // The overlay opens the INSTANT the mode is picked — even a fast scan
-      // must not leave a dead gap between the click and the next UI.
-      scanning = true; scanCancelled = false;
-      const raw = await App.SetSyncMode("live-scan");
-      scanning = false;
-      let sum: any = null;
-      try { sum = JSON.parse(raw); } catch { sum = null; }
-      if (sum?.error) { tell({ title: "File availability", message: sum.error }); syncMode = await App.GetSyncMode(); return; }
-      if (sum && (sum.hydrated || sum.dehydrated || sum.ignored || sum.unsynced)) { revert = sum; return; }
-      // Nothing mounted/nothing to revert — plain switch below.
-    }
-    if (syncMode === "ondemand") {
-      scanning = true; scanCancelled = false;
-      const raw = await App.SetSyncMode("ondemand-scan");
-      scanning = false;
-      if (scanCancelled) { scanCancelled = false; return; } // user aborted; control already reset
-      let sum: any = null;
-      try { sum = JSON.parse(raw); } catch { sum = null; }
-      if (sum?.error) {
-        tell({ title: "File availability", message: sum.error });
-        syncMode = await App.GetSyncMode(); // the mode didn't change; put the control back
-        return;
-      }
-      // Nothing already on disk to reason about — switch straight over.
-      if (sum && (sum.keep || sum.conflict || sum.upload || sum.replace)) { adopt = sum; return; }
-    }
-    syncModeBusy = true;
-    const err = await App.SetSyncMode(syncMode);
-    syncModeBusy = false;
-    if (err) tell({ title: "File availability", message: err });
-    await refreshModeAndFolders(); // the plain switch restores/clears pairs synchronously
-  }
-  async function cancelScan() {
-    scanCancelled = true;
-    scanning = false;
-    await App.SetSyncMode("ondemand-cancel"); // aborts the crawl in Go
-    syncMode = await App.GetSyncMode(); // nothing changed; put the control back
-  }
-  // Every completed mode switch changes BOTH the mode and the folder list
-  // (leaving virtual files restores the remembered pairs at the very END of
-  // the switch; entering it clears them). Refresh the two together, or the
-  // Folders section shows the pre-switch list until something else reloads
-  // it — "sync folders restored" with an empty list (bit Adam, 2026-08-20).
-  // The account page reloads its folders when syncMode or folderRefresh moves.
-  async function refreshModeAndFolders() {
-    syncMode = await App.GetSyncMode();
-    folderRefresh++;
-  }
-  // The revert finishes at an unknown later time — sub-second on a small
-  // account (too fast for the 3s diag poll to ever observe, so a
-  // counter-transition watcher can never fire) up to an hour on a big one.
-  // Poll the REAL mode until it settles on live; that works at every speed.
-  let revertPoll: ReturnType<typeof setInterval> | null = null;
-  function stopRevertPoll() { if (revertPoll) { clearInterval(revertPoll); revertPoll = null; } }
-  async function confirmRevert() {
-    revert = null;
-    syncModeBusy = true;
-    const err = await App.SetSyncMode("live-revert"); // returns immediately; overlay takes over
-    syncModeBusy = false;
-    if (err) { tell({ title: "File availability", message: err }); }
-    stopRevertPoll();
-    // The mode is persisted at the START of the switch but the remembered
-    // pairs are restored at its END (after the engine restart), so the first
-    // "live" answer can predate the restored folder list. Refresh on three
-    // consecutive live ticks rather than one, so the list settles too.
-    let liveTicks = 0;
-    revertPoll = setInterval(async () => {
-      const m = await App.GetSyncMode();
-      if (m !== "live") { liveTicks = 0; return; }
-      syncMode = m;
-      folderRefresh++;
-      if (++liveTicks >= 3) stopRevertPoll();
-    }, 1000);
-  }
-  async function cancelRevertDialog() {
-    revert = null;
-    syncMode = await App.GetSyncMode(); // nothing changed; put the control back
-  }
-  // The revert runs for many minutes after the "live-revert" call returns; the
-  // mode only flips at the END. Refresh the selector when the overlay closes,
-  // or it shows "Virtual" after a completed switch (bit Adam on the first run).
-  let revertWasRunning = false;
-  $effect(() => {
-    const t = (diag as any)?.revertTotal || 0;
-    if (t > 0) { revertWasRunning = true; }
-    else if (revertWasRunning) {
-      revertWasRunning = false;
-      refreshModeAndFolders();
-    }
-  });
-  async function cancelRevertRun() {
-    stopRevertPoll();
-    await App.SetSyncMode("revert-cancel"); // remounts VFS; already-reverted files stay plain
-    await refreshModeAndFolders();
-  }
-  // Cancelling the background conversion = switching back to live: the unmount
-  // cancels the conversion cleanly (converted files are correct placeholders,
-  // the rest are untouched plain files).
-  async function cancelConvert() {
-    syncModeBusy = true;
-    const err = await App.SetSyncMode("live");
-    syncModeBusy = false;
-    if (err) tell({ title: "File availability", message: err });
-    await refreshModeAndFolders();
-  }
-  async function confirmAdopt() {
-    adopt = null;
-    syncModeBusy = true;
-    const err = await App.SetSyncMode("ondemand-adopt");
-    syncModeBusy = false;
-    if (err) tell({ title: "File availability", message: err });
-    await refreshModeAndFolders();
-  }
-  // "Start fresh": switch WITHOUT keeping the local files. A second, explicit
-  // confirmation with exact counts — this deletes data, and in the on-demand
-  // direction local-only files are gone for good.
-  let fresh = $state<null | { target: "ondemand" | "live"; dir: string; total: number; localOnly: number; changed: number }>(null);
-  let freshBusy = $state(false);
-  function askFreshFromAdopt() {
-    if (!adopt) return;
-    fresh = {
-      target: "ondemand", dir: adopt.dir,
-      total: (adopt.keep || 0) + (adopt.replace || 0) + (adopt.upload || 0) + (adopt.conflict || 0),
-      localOnly: adopt.upload || 0, changed: adopt.conflict || 0,
-    };
-    adopt = null;
-  }
-  function askFreshFromRevert() {
-    if (!revert) return;
-    fresh = {
-      target: "live", dir: revert.dir,
-      total: (revert.hydrated || 0) + (revert.dehydrated || 0) + (revert.ignored || 0) + (revert.unsynced || 0),
-      localOnly: 0, changed: 0,
-    };
-    revert = null;
-  }
-  async function cancelFresh() {
-    const t = fresh?.target;
-    fresh = null;
-    if (t === "ondemand") await App.SetSyncMode("ondemand-cancel"); // drop the held adopt plan
-    syncMode = await App.GetSyncMode(); // nothing changed; put the control back
-  }
   // One-UAC badge registration for installs that never ran the elevated
-  // Setup step (Store, in-app updates). Shown in live mode while the current
-  // badge generation is missing.
+  // Setup step (Store, in-app updates). Shown while an account's files are live
+  // and the current badge generation is missing.
   let badgesBusy = $state(false);
   let badgesMsg = $state("");
   async function enableBadges() {
@@ -429,28 +276,6 @@
     badgesMsg = err || "Badges enabled — restart Explorer if they don't show yet.";
     diag = await App.Diagnostics();
   }
-  async function confirmFresh() {
-    if (!fresh) return;
-    const cmd = fresh.target === "ondemand" ? "ondemand-fresh" : "live-fresh";
-    fresh = null;
-    freshBusy = true;
-    const err = await App.SetSyncMode(cmd);
-    freshBusy = false;
-    if (err) tell({ title: "File availability", message: err });
-    await refreshModeAndFolders();
-  }
-  async function cancelAdopt() {
-    adopt = null;
-    await App.SetSyncMode("ondemand-cancel"); // drop the held plan; nothing was changed
-    syncMode = await App.GetSyncMode(); // put the control back to the real mode
-  }
-  function mb(bytes: number): string {
-    if (!bytes) return "0 MB";
-    if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + " KB";
-    if (bytes < 1024 * 1024 * 1024) return Math.round(bytes / (1024 * 1024)) + " MB";
-    return (bytes / (1024 * 1024 * 1024)).toFixed(1) + " GB";
-  }
-
   let logVerbose = $state(false);
   (async () => { logVerbose = await App.Verbose(); })();
   function toggleVerbose() { logVerbose = !logVerbose; App.SetVerbose(logVerbose); }
@@ -635,7 +460,10 @@
     {/if}
     {#if selAcct}
       {#key selAcctId}
-        <AccountPage acct={selAcct} {accounts} {policy} {brandName} {syncMode} {folderRefresh} />
+        <AccountPage acct={selAcct} {accounts} {policy} {brandName} {folderRefresh} {onDemandSupported}
+                     pendingMode={pendingMode?.acct === selAcctId ? pendingMode.mode : ""}
+                     onMode={(m) => modeSwitch?.choose(selAcctId, m)}
+                     modeHelp={brandHelp ? helpPage("file-modes") : ""} />
       {/key}
     {:else if sel?.kind === "signedout"}
       <!-- A button rather than pointing at "the sign-in window": once that
@@ -643,18 +471,7 @@
       <p class="empty">Signed out. <button class="link" onclick={() => App.AddAccount()}>Sign in</button></p>
 
     {:else if page === "sync"}
-      {#if onDemandSupported}
-        <h3>File availability</h3>
-        <div class="field">
-          <p class="fhint">Live keeps every file on your disk. Virtual file system shows your whole account as online-only placeholders in its sync folder and downloads each file when you open it. This applies to every account and persists across restarts.{#if brandHelp} <button class="link" onclick={() => App.OpenURL(helpPage("file-modes"))}>Which should I pick?</button>{/if}</p>
-          <select aria-label="File availability" bind:value={syncMode} onchange={saveSyncMode} disabled={syncModeBusy || policy.lockSyncMode}>
-            <option value="live">Live file system</option>
-            <option value="ondemand">Virtual file system</option>
-          </select>
-          {#if policy.lockSyncMode}<p class="managed">🔒 Set by your organisation.</p>{/if}
-        </div>
-      {/if}
-      {#if syncMode === "live" && diag && !(diag as any).badgesRegistered}
+      {#if anyLive(accounts) && diag && !(diag as any).badgesRegistered}
         <p class="fhint">
           Folder badges (the little status icons on your files) aren’t set up on this install.
           <button class="link" onclick={enableBadges} disabled={badgesBusy}>{badgesBusy ? "Waiting for Windows…" : "Enable badges…"}</button>
@@ -952,126 +769,10 @@
       </p>
     {/if}
 
-    <!-- File availability's blocking dialogs and progress overlays. Outside the
-         page switch so they cover the whole window whatever page is selected:
-         a scan or conversion stays in view (with its Cancel) when a deep link
-         moves to another page, and the account pages can't change folders or
-         offline pins mid-switch. -->
-    {#if revert}
-      <div class="modalback">
-        <div class="addpanel modalbox">
-          <div class="addhead">Switch back to normal files?</div>
-          <p class="hint">Your files in <b>{revert.dir}</b> go back to being ordinary files, in place.</p>
-          <ul class="hint">
-            {#if revert.hydrated}<li><b>{revert.hydrated.toLocaleString()}</b> {revert.hydrated === 1 ? "is" : "are"} on this PC — converted back instantly, nothing transferred.</li>{/if}
-            {#if revert.dehydrated}<li><b>{revert.dehydrated.toLocaleString()}</b> {revert.dehydrated === 1 ? "is" : "are"} online-only. {revert.dehydrated === 1 ? "It'll" : "They'll"} download through normal syncing after the switch ({mb(revert.downloadBytes)}).</li>{/if}
-            {#if revert.ignored}<li><b>{revert.ignored.toLocaleString()}</b> {revert.ignored === 1 ? "is" : "are"} online-only in folders that normal syncing skips (your exclusions, such as node_modules). {revert.ignored === 1 ? "It stays" : "They stay"} on the server and won't download.</li>{/if}
-            {#if revert.unsynced}<li><b>{revert.unsynced.toLocaleString()}</b> {revert.unsynced === 1 ? "is" : "are"} online-only and no sync folder covers {revert.unsynced === 1 ? "it, so it" : "them, so they"} won't download. {revert.unsynced === 1 ? "It stays" : "They stay"} on the server.</li>{/if}
-          </ul>
-          {#if revert.folders}
-            <p class="hint">Your sync folders are restored automatically.</p>
-          {:else}
-            <p class="hint">No sync folder is set up, so nothing will sync after the switch until you add one (pick an account on the left, then Add folder).</p>
-          {/if}
-          <div class="addbtns">
-            <button class="primary" onclick={confirmRevert}>Switch to normal files</button>
-            <button onclick={askFreshFromRevert}>Start fresh…</button>
-            <button onclick={cancelRevertDialog}>Cancel</button>
-          </div>
-        </div>
-      </div>
-    {/if}
-    {#if (diag as any)?.revertTotal > 0}
-      <div class="modalback">
-        <div class="addpanel modalbox">
-          <div class="addhead">Converting your files back…</div>
-          <p class="hint">Leave {brandName} running until this finishes. Your files stay usable throughout.</p>
-          <p class="hint"><b>{(diag as any).revertDone.toLocaleString()}</b> of <b>{(diag as any).revertTotal.toLocaleString()}</b> files</p>
-          <div class="addbtns">
-            <button onclick={cancelRevertRun}>Cancel and stay on virtual files</button>
-          </div>
-        </div>
-      </div>
-    {/if}
-    {#if (diag as any)?.adoptConvertTotal > 0}
-      <!-- Background conversion in progress (driven purely by the diag poll,
-           so it shows regardless of which call started the switch). -->
-      <div class="modalback">
-        <div class="addpanel modalbox">
-          <div class="addhead">Converting your files…</div>
-          <p class="hint">{brandName} is adopting the files already in your folder as virtual files. You can keep using your computer — just leave {brandName} running until this finishes.</p>
-          <p class="hint"><b>{(diag as any).adoptConvertDone.toLocaleString()}</b> of <b>{(diag as any).adoptConvertTotal.toLocaleString()}</b> files</p>
-          <div class="addbtns">
-            <button onclick={cancelConvert} disabled={syncModeBusy}>Cancel and switch back</button>
-          </div>
-        </div>
-      </div>
-    {/if}
-    {#if scanning}
-      <!-- Blocks the window for the whole crawl: without this, a multi-minute
-           scan behind a small hint line reads as "the switch did nothing". -->
-      <div class="modalback">
-        <div class="addpanel modalbox">
-          <div class="addhead">Checking your files…</div>
-          <p class="hint">{brandName} is comparing everything in your folder with your server before switching. On a large account this can take several minutes. Nothing is changed until you confirm.</p>
-          <p class="hint"><b>{(diag as any)?.adoptScanDirs || 0}</b> folders checked so far</p>
-          <div class="addbtns">
-            <button onclick={cancelScan}>Cancel</button>
-          </div>
-        </div>
-      </div>
-    {/if}
-    {#if adopt}
-      <!-- Confirm before touching a folder that already holds files: the scan
-           changed nothing, so cancelling here is free. -->
-      <div class="modalback">
-        <div class="addpanel modalbox">
-          <div class="addhead">Keep the files already in this folder?</div>
-          <p class="hint">There are already files in <b>{adopt.dir}</b>. {brandName} can keep them where they are instead of downloading everything again.</p>
-          <ul class="hint">
-            {#if adopt.keep}<li><b>{adopt.keep}</b> already {adopt.keep === 1 ? "matches" : "match"} your server — kept on this PC, nothing re-downloaded.</li>{/if}
-            {#if adopt.replace}<li><b>{adopt.replace}</b> {adopt.replace === 1 ? "is an online-only leftover" : "are online-only leftovers"} from another client — replaced with {adopt.replace === 1 ? `a ${brandName} placeholder` : `${brandName} placeholders`}.</li>{/if}
-            {#if adopt.upload}<li><b>{adopt.upload}</b> {adopt.upload === 1 ? "isn’t" : "aren’t"} on your server yet — uploaded.</li>{/if}
-            {#if adopt.conflict}<li><b>{adopt.conflict}</b> {adopt.conflict === 1 ? "differs" : "differ"} from your server — both versions kept (your copy is uploaded as a “conflicted copy”).</li>{/if}
-          </ul>
-          {#if adopt.uploadBytes}<p class="hint">Upload size: {mb(adopt.uploadBytes)}</p>{/if}
-          <div class="addbtns">
-            <button class="primary" onclick={confirmAdopt}>Keep my files</button>
-            <button onclick={askFreshFromAdopt}>Start fresh…</button>
-            <button onclick={cancelAdopt}>Cancel</button>
-          </div>
-        </div>
-      </div>
-    {/if}
-    {#if fresh}
-      <div class="modalback">
-        <div class="addpanel modalbox">
-          <div class="addhead">{fresh.target === "ondemand" ? "Delete the local copies?" : "Clear the folder and re-download?"}</div>
-          {#if fresh.target === "ondemand"}
-            <p class="hint">Everything in <b>{fresh.dir}</b> ({fresh.total.toLocaleString()} files) is removed from this PC and becomes online-only. Your synced-folder setup is cleared too. Your files on the server are untouched and download when you open them.</p>
-            {#if fresh.localOnly}<p class="hint danger"><b>{fresh.localOnly.toLocaleString()}</b> files aren’t on your server yet — deleting them here loses them <b>forever</b>.</p>{/if}
-            {#if fresh.changed}<p class="hint danger"><b>{fresh.changed.toLocaleString()}</b> files have local changes that differ from the server — those changes are discarded.</p>{/if}
-          {:else}
-            <p class="hint">Everything in <b>{fresh.dir}</b> is removed from this PC and your synced-folder setup is cleared — you pick what to sync again afterwards. Your files on the server are untouched.</p>
-            <p class="hint danger">Anything in this folder that never reached the server is lost <b>forever</b>.</p>
-          {/if}
-          <div class="addbtns">
-            <button class="danger" onclick={confirmFresh}>Delete and start fresh</button>
-            <button class="primary" onclick={cancelFresh}>Go back</button>
-          </div>
-        </div>
-      </div>
-    {/if}
-    {#if freshBusy}
-      <div class="modalback">
-        <div class="addpanel modalbox">
-          <div class="addhead">Starting fresh…</div>
-          <p class="hint">Clearing the folder and switching over. This can take a while for large folders — leave {brandName} running.</p>
-        </div>
-      </div>
-    {/if}
   </div>
 </div>
+
+<ModeSwitch bind:this={modeSwitch} bind:pending={pendingMode} {accounts} {brandName} refresh={loadAccounts} />
 
 <style>
   .win { height: 100%; display: flex; background: var(--bg); color: var(--fg); }
@@ -1131,7 +832,6 @@
   .builtins summary { cursor: pointer; color: var(--fg2); font-size: 12.5px; }
   .builtins .binfo { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
   .builtins .binfo code { font-size: 11px; background: var(--panel-2); border: 1px solid var(--border-2); border-radius: 4px; padding: 1px 5px; }
-  .addbtns button.danger { color: var(--danger); }
   h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); margin: 18px 0 8px; }
   h3:first-of-type { margin-top: 0; }
   /* Section header: heading left, action (Add folder / Back / Done) right, with
@@ -1151,7 +851,6 @@
                background: var(--bg); color: var(--fg); cursor: pointer; font-size: 12px; }
   .aboutco { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
   .aboutco .link { font-size: 12px; }
-  .danger { color: var(--danger); }
   .hint code { font-size: 11px; background: color-mix(in srgb, var(--fg) 8%, transparent); padding: 0 3px; border-radius: 3px; }
   .modalback { position: fixed; inset: 0; background: var(--scrim); display: flex;
                align-items: center; justify-content: center; z-index: 50; }
