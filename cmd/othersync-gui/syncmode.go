@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -430,6 +431,12 @@ func (a *App) applyMode(acct, mode string, clear bool) string {
 	dir := a.baseDirOf(eng)
 	if mode == config.ModeLive && root != "" {
 		dir = root
+	}
+	// The folder it still has to give up can only be mounted again, not left
+	// behind for another one with virtual files in it.
+	if mode == config.ModeOnDemand && prevMode == config.ModeLive && state.OnDemandRoot != "" && !strings.EqualFold(filepath.Clean(dir), filepath.Clean(state.OnDemandRoot)) {
+		_, why := a.stillVirtual(acct)
+		return "This account can't change to virtual files in " + dir + " yet. " + why
 	}
 	mine := append(append([]config.SyncPair{}, pairs...), state.RememberedPairs...)
 	if msg := a.switchClash(d, st, acct, mode, dir, mine, clear); msg != "" {

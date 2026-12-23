@@ -60,6 +60,16 @@ func (a *App) stillVirtual(id string) (root, why string) {
 	return s.OnDemandRoot, "This folder still holds virtual files. Turn them into normal files to start syncing."
 }
 
+// liveHold is why an account on live files still has a root to give up, or "".
+// While there is a reason, the folder it is about stays where it is.
+func (a *App) liveHold(id string) string {
+	if mode, err := a.modeOf(id); err != nil || mode != config.ModeLive {
+		return ""
+	}
+	_, why := a.stillVirtual(id)
+	return why
+}
+
 const msgUnreadableHeld = "This account's settings couldn't be read, so its folders are held back."
 
 // leftVirtualRoots lists the roots that accounts on live files, other than

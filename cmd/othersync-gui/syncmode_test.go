@@ -652,6 +652,59 @@ func TestRootIsGivenUpBeforeItsFoldersSync(t *testing.T) {
 	}
 }
 
+// While a root is being given up, nothing moves the account elsewhere: the
+// record of it is what holds the folders.
+func TestNoFolderChangeWhileARootIsGivenUp(t *testing.T) {
+	r := newModeRig(t)
+	root, other := filepath.Join(r.home, "bob"), filepath.Join(r.home, "other")
+	r.use(t, "b", "live", root)
+	r.leaving(t, "b", "live", root)
+	asked := false
+	r.convert = func(context.Context) error {
+		asked = true
+		before, pairs := r.folderState(t, "b")
+		r.SetBaseDir("b", other)
+		if msg := r.MoveSyncFolder("b", root, other); !strings.Contains(msg, "can't be moved yet") {
+			t.Errorf("move: %q", msg)
+		}
+		if s, p := r.folderState(t, "b"); !reflect.DeepEqual(s, before) || !reflect.DeepEqual(p, pairs) {
+			t.Errorf("changed to %+v %v", s, p)
+		}
+		if r.holdFolder("b", root) == "" {
+			t.Error("the folder may sync during the conversion")
+		}
+		return errors.New("Stopped here.")
+	}
+	r.finish("b")
+	if !asked || r.holdFolder("b", root) == "" {
+		t.Error("the folder isn't held")
+	}
+	// The same when a policy made it live and nobody has agreed to convert.
+	_ = r.d.WithAccount("b").SetAccountSyncMode("ondemand")
+	withPolicyMode(r.App, "live")
+	before, _ := r.folderState(t, "b")
+	if r.SetBaseDir("b", other); r.holdFolder("b", root) == "" {
+		t.Error("policy: the folder isn't held any more")
+	}
+	if s, _ := r.folderState(t, "b"); !reflect.DeepEqual(s, before) {
+		t.Errorf("policy: changed to %+v", s)
+	}
+}
+
+// Nor can virtual files start in another folder with that one left behind.
+func TestVirtualFilesElsewhereWaitForTheOldRoot(t *testing.T) {
+	r := newModeRig(t)
+	root := filepath.Join(r.home, "bob")
+	r.use(t, "b", "live", filepath.Join(r.home, "other"))
+	r.leaving(t, "b", "live", root)
+	if msg := r.SetSyncMode("acct:b\nondemand"); msg == "" || len(r.calls) != 0 {
+		t.Fatalf("%q, did %v", msg, r.calls)
+	}
+	if s, _ := r.folderState(t, "b"); s.OnDemandRoot != root || s.SyncMode != "live" {
+		t.Fatalf("changed to %+v", s)
+	}
+}
+
 // Whatever goes wrong, the folders stay held, the root stays recorded, and the
 // page says why. The button tries again.
 func TestRootNotGivenUpStaysHeld(t *testing.T) {

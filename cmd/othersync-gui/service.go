@@ -5245,9 +5245,7 @@ func (a *App) ListAccounts() []AccountEntryDTO {
 		e := accountEntry(ac, st.Accounts, def.ID, a.acctStatus[ac.ID], eng)
 		e.SyncMode, _ = a.modeOf(ac.ID)
 		e.Switching, e.SwitchDone, e.SwitchTotal = a.jobProgress(ac.ID)
-		if e.SyncMode == config.ModeLive {
-			_, e.StillVirtual = a.stillVirtual(ac.ID)
-		}
+		e.StillVirtual = a.liveHold(ac.ID)
 		out = append(out, e)
 	}
 	return out
@@ -6116,7 +6114,7 @@ func (a *App) completeSetup(localDir, mode string) string {
 		// from the account, so it is recorded now, and put back if setup ends
 		// without the switch.
 		prev := setupFolder{baseDir: a.eng.StoredBaseDir(), root: a.eng.OnDemandRoot()}
-		if err := a.eng.SetBaseDir(localDir); err != nil {
+		if err := a.eng.ChooseFolder(localDir); err != nil {
 			return err.Error()
 		}
 		a.holdSetupFolder(a.eng.Account.ID, prev)
@@ -6242,7 +6240,16 @@ func (a *App) SetBaseDir(acct, dir string) {
 		}
 		return
 	}
-	_ = eng.SetBaseDir(dir)
+	if why := a.liveHold(eng.Account.ID); why != "" {
+		slog.Warn("refused a new account folder: the old one still holds virtual files", "account", acct, "dir", dir)
+		if a.app != nil {
+			a.app.Dialog.Warning().SetTitle("The folder can't be changed yet").SetMessage(why).Show()
+		}
+		return
+	}
+	if err := eng.ChooseFolder(dir); err != nil {
+		slog.Warn("could not change the account folder", "dir", dir, "err", err)
+	}
 	a.regateAll()
 }
 

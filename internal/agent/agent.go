@@ -1725,13 +1725,24 @@ func (e *Engine) StoredBaseDir() string {
 	return s.BaseDir
 }
 
-// SetBaseDir persists this account's local base directory. A recorded
-// virtual-files root for a different folder is dropped with it: the account's
-// folder has changed, so the next mount must use the new one.
+// SetBaseDir persists this account's local base directory, and nothing else.
 func (e *Engine) SetBaseDir(dir string) error {
+	return e.dirs.UpdateAccountState(func(s *config.AccountState) { s.BaseDir = dir })
+}
+
+// ChooseFolder is SetBaseDir for a folder the user picks. A recorded
+// virtual-files root for a different folder is dropped with it, so the next
+// mount uses the new one. Not while the account is on live files: a root still
+// recorded then holds virtual files, and is what keeps its folders from syncing
+// until those are gone.
+func (e *Engine) ChooseFolder(dir string) error {
+	mode, err := e.dirs.AccountSyncMode()
+	if err != nil {
+		return err
+	}
 	return e.dirs.UpdateAccountState(func(s *config.AccountState) {
 		s.BaseDir = dir
-		if s.OnDemandRoot != "" && !strings.EqualFold(filepath.Clean(s.OnDemandRoot), filepath.Clean(dir)) {
+		if mode != config.ModeLive && s.OnDemandRoot != "" && !strings.EqualFold(filepath.Clean(s.OnDemandRoot), filepath.Clean(dir)) {
 			s.OnDemandRoot = ""
 		}
 	})
