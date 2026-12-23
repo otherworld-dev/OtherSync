@@ -1,0 +1,910 @@
+package agent
+
+// A folder moved on this PC goes to the server as one MOVE (Deck d1225).
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/state"
+	"github.com/otherworld-dev/othersync/internal/transfer"
+)
+
+// moveRig is a settled pair: Big with n files, half of them in Big/sub, beside
+// Other with 70, so moving Big is a small share of the whole.
+type moveRig struct {
+	t  *testing.T
+	f  *fakeDAV
+	e  *Engine
+	st *state.Store
+	p  Pair
+	pk string
+}
+
+func newMoveRig(t *testing.T, n int, extra map[string]davNode, excludes ...string) *moveRig {
+	t.Helper()
+	nodes := map[string]davNode{
+		"":        {isDir: true, etag: "e-root", fileid: "0"},
+		"Big":     {isDir: true, etag: "e-big", fileid: "d1"},
+		"Big/sub": {isDir: true, etag: "e-sub", fileid: "d2"},
+		"Other":   {isDir: true, etag: "e-other", fileid: "d3"},
+	}
+	for i := 0; i < n; i++ {
+		nodes[bigFile("Big", i)] = davNode{etag: fmt.Sprint("e-b", i), body: fmt.Sprint("big ", i), fileid: fmt.Sprint("b", i)}
+	}
+	for i := 0; i < 70; i++ {
+		nodes[fmt.Sprintf("Other/o%03d.txt", i)] = davNode{etag: fmt.Sprint("e-o", i), body: fmt.Sprint("other ", i), fileid: fmt.Sprint("o", i)}
+	}
+	for p, node := range extra {
+		nodes[p] = node
+	}
+	f := newFakeDAV(nodes)
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	e, st := newHookEngine(t, srv.URL)
+	t.Cleanup(e.closeLane)
+	r := &moveRig{t: t, f: f, e: e, st: st, p: Pair{LocalDir: t.TempDir()}}
+	r.pk = PairKey(r.p.LocalDir, "")
+	if len(excludes) > 0 {
+		if err := e.dirs.SavePairs([]config.SyncPair{{LocalDir: r.p.LocalDir, Excludes: excludes}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.settle(r.p, "")
+	return r
+}
+
+// settle lays pair p out as a finished first sync leaves it: every file here
+// and every row recorded. Written directly, since a real first sync of each
+// test's files took most of the test's time.
+func (r *moveRig) settle(p Pair, under string) {
+	r.t.Helper()
+	ig := r.e.ignoreFor(p)
+	if ex, ok := r.e.excludesFor(p.LocalDir, p.RemoteRoot); ok {
+		ig = r.e.ignoreFor(Pair{LocalDir: p.LocalDir, RemoteRoot: p.RemoteRoot, Excludes: ex})
+	}
+	var rows []engine.BaselineState
+	for rp, n := range r.f.nodes {
+		if !davUnder(rp, under) {
+			continue
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(rp, under), "/")
+		if ig.Match(rel) {
+			continue
+		}
+		b := engine.BaselineState{Path: rel, IsDir: n.isDir, RemoteETag: n.etag, RemoteFileID: n.fileid,
+			MountRoot: strings.ContainsAny(n.perm, "SM") && davParent(rp) == ""}
+		abs := filepath.Join(p.LocalDir, filepath.FromSlash(rel))
+		if n.isDir {
+			if err := os.MkdirAll(abs, 0o755); err != nil {
+				r.t.Fatal(err)
+			}
+		} else {
+			writeLocal(r.t, p.LocalDir, rel, n.body)
+			fi, err := os.Stat(abs)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			sum := sha1.Sum([]byte(n.body))
+			b.LocalSize, b.LocalMTimeNanos, b.ContentSHA1 = fi.Size(), fi.ModTime().UnixNano(), hex.EncodeToString(sum[:])
+		}
+		rows = append(rows, b)
+	}
+	st, err := r.e.getStore()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	pk := PairKey(p.LocalDir, p.RemoteRoot)
+	if err := st.UpsertBaselineBatch(pk, rows); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := st.SetCloneStatus(pk, "done"); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func bigFile(dir string, i int) string {
+	if i%2 == 0 {
+		return fmt.Sprintf("%s/f%03d.txt", dir, i)
+	}
+	return fmt.Sprintf("%s/sub/f%03d.txt", dir, i)
+}
+
+func (r *moveRig) full() transfer.Stats {
+	r.t.Helper()
+	s, err := r.e.SyncOnce(context.Background(), r.p)
+	if err != nil {
+		r.t.Fatalf("full pass: %v", err)
+	}
+	return s
+}
+
+func (r *moveRig) quick(rels ...string) transfer.Stats {
+	r.t.Helper()
+	s, err := r.e.SyncPaths(context.Background(), r.p, rels)
+	if err != nil {
+		r.t.Fatalf("quick pass of %v: %v", rels, err)
+	}
+	return s
+}
+
+func (r *moveRig) abs(rel string) string {
+	return filepath.Join(r.p.LocalDir, filepath.FromSlash(rel))
+}
+
+func (r *moveRig) rename(from, to string) {
+	r.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(r.abs(to)), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Rename(r.abs(from), r.abs(to)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// watched makes the pair look watched, as when the app runs: held folders are
+// asked about again through the returned channel. Unless the test set its own
+// wait, it is too long to run out on a slow machine.
+func (r *moveRig) watched() chan string {
+	if old := folderWait; old == 30*time.Second {
+		folderWait = time.Hour
+		r.t.Cleanup(func() { folderWait = old })
+	}
+	ch, done := make(chan string, 64), make(chan struct{})
+	r.e.watchMu.Lock()
+	r.e.nudges = map[string]chan string{r.pk: ch}
+	r.e.watchDone = map[string]chan struct{}{r.pk: done}
+	r.e.watchMu.Unlock()
+	r.t.Cleanup(func() { close(done) })
+	return ch
+}
+
+// wantTree checks that the server holds folder dir with n files under their
+// old ids, and that nothing of it is left at gone.
+func (r *moveRig) wantTree(dir, gone string, n int) {
+	r.t.Helper()
+	for i := 0; i < n; i++ {
+		if node, ok := r.f.node(bigFile(dir, i)); !ok || node.fileid != fmt.Sprint("b", i) || node.body != fmt.Sprint("big ", i) {
+			r.t.Fatalf("%s on the server: %+v (there: %v)", bigFile(dir, i), node, ok)
+		}
+	}
+	if _, ok := r.f.node(gone); ok {
+		r.t.Errorf("%s is still on the server", gone)
+	}
+}
+
+func (r *moveRig) wantMoves(want ...string) {
+	r.t.Helper()
+	if got := r.f.moveLog(); !reflect.DeepEqual(got, want) && len(got)+len(want) > 0 {
+		r.t.Errorf("MOVEs %v, want %v", got, want)
+	}
+}
+
+// wantNothingLost: no delete and no upload reached the server.
+func (r *moveRig) wantNoTraffic() {
+	r.t.Helper()
+	if d := r.f.deletePaths(); len(d) > 0 {
+		r.t.Errorf("deleted on the server: %v", d)
+	}
+	if u := r.f.putPaths(); len(u) > 0 {
+		r.t.Errorf("uploaded: %v", u)
+	}
+}
+
+// wantSettled: another full pass finds nothing to do.
+func (r *moveRig) wantSettled() {
+	r.t.Helper()
+	r.f.forgetDeletes()
+	gets, moves, puts := len(r.f.gets()), r.f.moveCount(), len(r.f.putPaths())
+	if s := r.full(); s != (transfer.Stats{}) {
+		r.t.Errorf("the next pass still had work: %+v", s)
+	}
+	if len(r.f.gets()) != gets || r.f.moveCount() != moves || len(r.f.putPaths()) != puts || len(r.f.deletePaths()) > 0 {
+		r.t.Error("the next pass sent something")
+	}
+}
+
+func TestAMovedFolderIsOneMove(t *testing.T) {
+	const n = 60
+	for _, tc := range []struct{ name, to string }{
+		{"renamed", "Bigger"},
+		{"into another folder", "Other/Big"},
+		{"into another folder and renamed", "Other/Small"},
+		{"into folders that are new too", "New/Er/Big"},
+	} {
+		for _, pass := range []string{"quick", "full"} {
+			t.Run(tc.name+", "+pass+" pass", func(t *testing.T) {
+				r := newMoveRig(t, n, nil)
+				r.rename("Big", tc.to)
+				var s transfer.Stats
+				if pass == "quick" {
+					rels := []string{"Big", tc.to}
+					for d := dirParent(tc.to); d != ""; d = dirParent(d) {
+						rels = append(rels, d)
+					}
+					s = r.quick(rels...)
+				} else {
+					s = r.full()
+				}
+				r.wantMoves("Big -> " + tc.to)
+				r.wantTree(tc.to, "Big", n)
+				r.wantNoTraffic()
+				if s.Moved != 1 || s.Failed+s.DelRemote+s.Uploaded != 0 {
+					t.Errorf("stats %+v", s)
+				}
+				rows, _ := r.st.LoadBaseline(r.pk)
+				if _, old := rows["Big"]; old || rows[bigFile(tc.to, 1)].RemoteFileID != "b1" {
+					t.Error("the baseline was not renamed with it")
+				}
+				r.wantSettled()
+			})
+		}
+	}
+}
+
+func TestChangesInsideAMovedFolder(t *testing.T) {
+	const n = 60
+	for _, pass := range []string{"quick", "full"} {
+		t.Run(pass, func(t *testing.T) {
+			r := newMoveRig(t, n, nil)
+			r.rename("Big", "Moved")
+			writeLocal(t, r.p.LocalDir, bigFile("Moved", 0), "edited after the move")
+			writeLocal(t, r.p.LocalDir, "Moved/fresh/new.txt", "new")
+			if err := os.Remove(r.abs(bigFile("Moved", 2))); err != nil {
+				t.Fatal(err)
+			}
+			r.rename(bigFile("Moved", 4), "Moved/sub/renamed.txt")
+			if pass == "quick" {
+				r.quick("Big", "Moved")
+			} else {
+				r.full()
+			}
+			if got := r.f.moveLog(); len(got) != 2 || got[0] != "Big -> Moved" || got[1] != bigFile("Moved", 4)+" -> Moved/sub/renamed.txt" {
+				t.Errorf("MOVEs %v", got)
+			}
+			if got := r.f.putBody(bigFile("Moved", 0)); got != "edited after the move" {
+				t.Errorf("the edit on the server is %q", got)
+			}
+			if got := r.f.putBody("Moved/fresh/new.txt"); got != "new" {
+				t.Errorf("the new file on the server is %q", got)
+			}
+			if got := r.f.deletePaths(); !reflect.DeepEqual(got, []string{bigFile("Moved", 2)}) {
+				t.Errorf("deleted %v", got)
+			}
+			if got := len(r.f.putPaths()); got != 2 {
+				t.Errorf("%d uploads, want 2: %v", got, r.f.putPaths())
+			}
+			r.wantSettled()
+		})
+	}
+}
+
+// What changed on the server meanwhile comes down in the new place.
+func TestServerChangesInsideAMovedFolder(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	r.rename("Big", "Moved")
+	r.f.setNode("Big/theirs.txt", davNode{etag: "t1", body: "theirs", fileid: "t"})
+	r.f.setNode(bigFile("Big", 0), davNode{etag: "t2", body: "their edit", fileid: "b0"})
+	r.f.setNode("Big", davNode{isDir: true, etag: "e-big2", fileid: "d1"})
+	r.f.setNode("", davNode{isDir: true, etag: "e-root2", fileid: "0"})
+	r.quick("Big", "Moved")
+	if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range map[string]string{"Moved/theirs.txt": "theirs", bigFile("Moved", 0): "their edit"} {
+		if b, err := os.ReadFile(r.abs(rel)); err != nil || string(b) != want {
+			t.Errorf("%s = %q, %v; want %q", rel, b, err, want)
+		}
+	}
+	r.wantNoTraffic()
+	r.wantSettled()
+}
+
+// A folder inside the moved one went somewhere else in the same go.
+func TestAFolderTakenOutOfAMovedFolder(t *testing.T) {
+	r := newMoveRig(t, 60, map[string]davNode{
+		"Big/few":       {isDir: true, etag: "e-few", fileid: "d9"},
+		"Big/few/x.txt": {etag: "e-x", body: "x", fileid: "x"},
+	})
+	r.rename("Big", "Moved")
+	r.rename("Moved/few", "Few")
+	r.full()
+	r.wantMoves("Big -> Moved", "Moved/few -> Few")
+	r.wantNoTraffic()
+	r.wantSettled()
+}
+
+// Two folders, one now inside the other.
+func TestAFolderMovedIntoAMovedFolder(t *testing.T) {
+	r := newMoveRig(t, 60, map[string]davNode{
+		"A":       {isDir: true, etag: "e-a", fileid: "d9"},
+		"A/x.txt": {etag: "e-x", body: "x", fileid: "x"},
+	})
+	r.rename("Big", "Moved")
+	r.rename("A", "Moved/A")
+	r.full()
+	r.wantMoves("Big -> Moved", "A -> Moved/A")
+	r.wantNoTraffic()
+	r.wantSettled()
+}
+
+// The destination is on the server already: its file is never replaced, and
+// the old copy stays until the new one is up.
+func TestAMoveOntoAFolderTheServerHas(t *testing.T) {
+	const n = 60
+	r := newMoveRig(t, n, nil)
+	r.rename("Big", "Dest")
+	r.f.setNode("Dest", davNode{isDir: true, etag: "e-dest", fileid: "z"})
+	r.f.setNode("Dest/theirs.txt", davNode{etag: "e-t", body: "theirs", fileid: "t"})
+	r.f.setNode("", davNode{isDir: true, etag: "e-root2", fileid: "0"})
+	r.quick("Big", "Dest")
+	r.wantTree("Dest", "Big", n)
+	if b, err := os.ReadFile(r.abs("Dest/theirs.txt")); err != nil || string(b) != "theirs" {
+		t.Errorf("their file: %q, %v", b, err)
+	}
+	for _, m := range r.f.moveLog() {
+		if m == "Big -> Dest" {
+			t.Error("the folder was moved over the one there")
+		}
+	}
+	r.wantSettled()
+}
+
+// Into a folder that isn't synced: gone from the synced part, as before.
+func TestAMoveIntoAnExcludedFolderIsNotAMove(t *testing.T) {
+	r := newMoveRig(t, 60, nil, "Private")
+	r.rename("Big", "Private/Big")
+	r.quick("Big", "Private/Big", "Private")
+	r.wantMoves()
+	if got := r.f.deletePaths(); !reflect.DeepEqual(got, []string{"Big"}) {
+		t.Errorf("deleted %v, want Big", got)
+	}
+	if got := r.f.putPaths(); len(got) > 0 {
+		t.Errorf("uploaded from an excluded folder: %v", got)
+	}
+}
+
+// A folder in it that the user chose not to sync goes along on the server, and
+// stays unsynced under its new name.
+func TestAnExcludedFolderInsideAMovedOne(t *testing.T) {
+	r := newMoveRig(t, 60, map[string]davNode{
+		"Big/huge":       {isDir: true, etag: "e-h", fileid: "d9"},
+		"Big/huge/x.iso": {etag: "e-x", body: "iso", fileid: "x"},
+	}, "Big/huge")
+	r.rename("Big", "Moved")
+	r.quick("Big", "Moved")
+	r.wantMoves("Big -> Moved")
+	if _, ok := r.f.node("Moved/huge/x.iso"); !ok {
+		t.Error("the folder that isn't synced was lost on the server")
+	}
+	r.wantNoTraffic()
+	r.wantSettled()
+	if _, err := os.Stat(r.abs("Moved/huge")); err == nil {
+		t.Error("the folder that isn't synced was downloaded under its new name")
+	}
+}
+
+// A share is another storage: the files go one by one, as before.
+func TestAMoveIntoAShareIsNotOneMove(t *testing.T) {
+	const n = 60
+	r := newMoveRig(t, n, map[string]davNode{"Shared": {isDir: true, etag: "e-s", fileid: "s", perm: "SRGDNVCK"}})
+	r.rename("Big", "Shared/Big")
+	r.quick("Big", "Shared/Big")
+	r.wantTree("Shared/Big", "Big", n)
+	for _, m := range r.f.moveLog() {
+		if m == "Big -> Shared/Big" {
+			t.Error("the folder went into the share in one MOVE")
+		}
+	}
+	r.wantSettled()
+}
+
+// A shared folder itself, renamed, stays the share it is.
+func TestARenamedShareIsMoved(t *testing.T) {
+	r := newMoveRig(t, 4, map[string]davNode{
+		"Shared":       {isDir: true, etag: "e-s", fileid: "s", perm: "SRGDNVCK"},
+		"Shared/x.txt": {etag: "e-x", body: "x", fileid: "x", perm: "SRGDNVW"},
+	})
+	r.rename("Shared", "Ours")
+	r.quick("Shared", "Ours")
+	r.wantMoves("Shared -> Ours")
+	r.wantNoTraffic()
+	rows, _ := r.st.LoadBaseline(r.pk)
+	if !rows["Ours"].MountRoot {
+		t.Error("the folder is no longer known as a share")
+	}
+}
+
+// The destination takes nothing (a read-only share, no permission): the only
+// copy the server has must stay.
+func TestAMoveTheServerRefusesKeepsTheOldCopy(t *testing.T) {
+	const n = 60
+	for _, pass := range []string{"quick", "full"} {
+		t.Run(pass, func(t *testing.T) {
+			r := newMoveRig(t, n, map[string]davNode{"RO": {isDir: true, etag: "e-ro", fileid: "ro"}})
+			inRO := func(rel string) int {
+				if relUnder(rel, "RO") {
+					return 403
+				}
+				return 0
+			}
+			r.f.onMOVE = func(_, to string) (int, bool) { return inRO(to), false }
+			r.f.failPUT, r.f.failMK = inRO, inRO
+			r.rename("Big", "RO/Big")
+			writeLocal(t, r.p.LocalDir, bigFile("RO/Big", 0), "edited: no match for a file move")
+			if pass == "quick" {
+				r.quick("Big", "RO/Big")
+			}
+			for i := 0; i < 3; i++ {
+				r.full()
+			}
+			for i := 0; i < n; i++ {
+				if _, ok := r.f.node(bigFile("Big", i)); !ok {
+					t.Fatalf("%s was deleted though its new copy was refused", bigFile("Big", i))
+				}
+			}
+			// Allowed after all: it all gets there, and only then the old goes.
+			r.f.onMOVE, r.f.failPUT, r.f.failMK = nil, nil, nil
+			r.full()
+			r.full()
+			if _, ok := r.f.node("Big"); ok {
+				t.Error("the old folder is still on the server")
+			}
+			for i := 0; i < n; i++ {
+				if _, ok := r.f.node(bigFile("RO/Big", i)); !ok {
+					t.Errorf("%s is not on the server", bigFile("RO/Big", i))
+				}
+			}
+			r.wantSettled()
+		})
+	}
+}
+
+// Locked or broken for a moment: both halves are left alone and tried again.
+func TestAMoveThatFailsForNowIsTriedAgain(t *testing.T) {
+	const n = 60
+	for _, code := range []int{423, 500, 503} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			r := newMoveRig(t, n, nil)
+			r.f.onMOVE = func(string, string) (int, bool) { return code, false }
+			r.rename("Big", "Moved")
+			writeLocal(t, r.p.LocalDir, "Other/new.txt", "unrelated")
+			if s := r.quick("Big", "Moved", "Other/new.txt"); s.Failed != 1 {
+				t.Errorf("stats %+v, want one failure", s)
+			}
+			if d := r.f.deletePaths(); len(d) > 0 {
+				t.Fatalf("deleted %v after a failed MOVE", d)
+			}
+			if got := r.f.putPaths(); !reflect.DeepEqual(got, []string{"Other/new.txt"}) {
+				t.Errorf("uploads %v, want only the unrelated file", got)
+			}
+			// Polls and full passes in between change nothing.
+			if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
+				t.Fatal(err)
+			}
+			r.full()
+			if r.f.moveCount() != 1 || len(r.f.deletePaths()) > 0 {
+				t.Errorf("%d MOVEs, deletes %v before the retry was due", r.f.moveCount(), r.f.deletePaths())
+			}
+			if s := statusOf(r.e); !strings.Contains(s, "Big") {
+				t.Errorf("status %q hides that a folder waits", s)
+			}
+			r.f.onMOVE = nil
+			r.expire("Big")
+			r.quick("Big", "Moved")
+			r.wantTree("Moved", "Big", n)
+			r.wantSettled()
+		})
+	}
+}
+
+func (r *moveRig) expire(from string) {
+	h, ok := r.e.folderHold(r.pk, from)
+	if !ok {
+		r.t.Fatalf("nothing held for %s", from)
+	}
+	h.until = time.Now().Add(-time.Second)
+	r.e.setFolderHold(r.pk, from, h)
+}
+
+// It never works: after a few tries the files go one by one.
+func TestAMoveThatKeepsFailingEnds(t *testing.T) {
+	const n = 60
+	r := newMoveRig(t, n, nil)
+	r.f.onMOVE = func(from, _ string) (int, bool) {
+		if from == "Big" {
+			return 500, false
+		}
+		return 0, true
+	}
+	r.rename("Big", "Moved")
+	r.quick("Big", "Moved")
+	for i := 1; i < folderTries; i++ {
+		r.expire("Big")
+		r.quick("Big", "Moved")
+	}
+	r.wantTree("Moved", "Big", n)
+	if u := r.f.putPaths(); len(u) > 0 {
+		t.Errorf("uploaded again: %v", u)
+	}
+	r.wantSettled()
+}
+
+// The server did it, but the answer was an error.
+func TestAMoveDoneDespiteTheError(t *testing.T) {
+	const n = 60
+	r := newMoveRig(t, n, nil)
+	r.f.onMOVE = func(string, string) (int, bool) { return 504, true }
+	r.rename("Big", "Moved")
+	if s := r.quick("Big", "Moved"); s.Moved != 1 || s.Failed != 0 {
+		t.Errorf("stats %+v", s)
+	}
+	r.wantTree("Moved", "Big", n)
+	r.wantNoTraffic()
+	r.wantSettled()
+}
+
+// As above, but the app was stopped before it could note it: the first full
+// pass of the next start puts the names right without any traffic.
+func TestAMoveDoneButNeverNoted(t *testing.T) {
+	const n = 60
+	r := newMoveRig(t, n, nil)
+	r.rename("Big", "Moved")
+	r.f.mu.Lock()
+	r.f.move("Big", "Moved", false)
+	r.f.mu.Unlock()
+	gets := len(r.f.gets())
+	r.full()
+	if r.f.moveCount() != 0 || len(r.f.gets()) != gets {
+		t.Errorf("%d MOVEs, %d downloads", r.f.moveCount(), len(r.f.gets())-gets)
+	}
+	r.wantTree("Moved", "Big", n)
+	r.wantNoTraffic()
+	r.wantSettled()
+}
+
+// The folder it went into, and the ones above, are where they were: a quick
+// pass must not take them for gone because it only looked at the new one.
+func TestTheFolderMovedIntoIsNotTakenForGone(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	r.watched()
+	r.rename("Big", "Other/In here")
+	r.quick("Big", "Other/In here")
+	r.wantMoves("Big -> Other/In here")
+	if h := r.e.folderHoldsFor(r.pk); len(h) > 0 {
+		t.Errorf("held: %+v", h)
+	}
+	r.wantTree("Other/In here", "Big", 60)
+	r.wantNoTraffic()
+	r.wantSettled()
+}
+
+// Windows has one folder where the server has room for two.
+func TestOnlyTheCapitalsChange(t *testing.T) {
+	const n = 60
+	r := newMoveRig(t, n, nil)
+	r.rename("Big", "BIG")
+	r.quick("Big", "BIG")
+	r.wantMoves("Big -> BIG")
+	r.wantTree("BIG", "Big", n)
+	r.wantNoTraffic()
+	r.wantSettled()
+}
+
+// Refused, it is left alone: deleting the old name could delete the folder.
+func TestARefusedChangeOfCapitalsDeletesNothing(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	r.f.onMOVE = func(string, string) (int, bool) { return 403, false }
+	r.rename("Big", "BIG")
+	r.quick("Big", "BIG")
+	r.full()
+	r.full()
+	if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
+		t.Fatal(err)
+	}
+	r.wantNoTraffic()
+	r.wantTree("Big", "BIG", 60)
+}
+
+// The two halves come in different batches, new files still arriving.
+func TestABigFolderSeenInTwoHalves(t *testing.T) {
+	const n = 60
+	r := newMoveRig(t, n, nil)
+	r.watched()
+	aside := filepath.Join(t.TempDir(), "aside")
+	if err := os.Rename(r.abs("Big"), aside); err != nil {
+		t.Skip("cannot move between the temp folders:", err)
+	}
+	r.quick("Big")
+	writeLocal(t, r.p.LocalDir, "Other/new.txt", "unrelated")
+	r.quick("Other/new.txt")
+	if r.f.putBody("Other/new.txt") != "unrelated" {
+		t.Error("an unrelated file waited for the folder")
+	}
+	if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
+		t.Fatal(err)
+	}
+	if d := r.f.deletePaths(); len(d) > 0 {
+		t.Fatalf("deleted %v before the other half was seen", d)
+	}
+
+	// Half of it is there.
+	copyPart(t, aside, r.abs("Moved"), func(i int) bool { return i%2 == 0 })
+	r.quick("Moved")
+	r.full() // a watcher overflow makes the next pass a full one
+	if d := r.f.deletePaths(); len(d) > 0 || r.f.moveCount() > 0 {
+		t.Fatalf("deleted %v, %d MOVEs while the folder was being filled", d, r.f.moveCount())
+	}
+	if _, ok := r.f.node("Moved"); ok {
+		t.Fatal("the half-filled folder was created on the server, where the MOVE needs the name free")
+	}
+	copyPart(t, aside, r.abs("Moved"), func(i int) bool { return i%2 == 1 })
+	h, _ := r.e.folderHold(r.pk, "Big")
+	h.lastLook = time.Time{}
+	r.e.setFolderHold(r.pk, "Big", h)
+	r.quick(bigFile("Moved", 1))
+	r.wantMoves("Big -> Moved")
+	r.wantTree("Moved", "Big", n)
+	r.wantSettled()
+}
+
+// copyPart copies the chosen top-level half (even files) or sub (odd ones),
+// keeping modified times as a file manager does.
+func copyPart(t *testing.T, from, to string, want func(i int) bool) {
+	t.Helper()
+	err := filepath.WalkDir(from, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		var i int
+		if _, err := fmt.Sscanf(d.Name(), "f%03d.txt", &i); err != nil || !want(i) {
+			return err
+		}
+		rel, _ := filepath.Rel(from, p)
+		dst := filepath.Join(to, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, b, 0o644); err != nil {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return os.Chtimes(dst, fi.ModTime(), fi.ModTime())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A real deletion goes through once, after the wait, asked for by itself.
+func TestABigDeletionWaitsAndThenGoes(t *testing.T) {
+	old := folderWait
+	folderWait = 50 * time.Millisecond
+	defer func() { folderWait = old }()
+	r := newMoveRig(t, 60, nil)
+	ch := r.watched()
+	if err := os.RemoveAll(r.abs("Big")); err != nil {
+		t.Fatal(err)
+	}
+	r.quick("Big")
+	if d := r.f.deletePaths(); len(d) > 0 {
+		t.Fatalf("deleted %v without waiting", d)
+	}
+	select {
+	case p := <-ch:
+		if p != r.abs("Big") {
+			t.Fatalf("asked about %s", p)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("nobody asked about the folder again")
+	}
+	if s := r.quick("Big"); s.DelRemote != 1 {
+		t.Errorf("stats %+v", s)
+	}
+	if _, ok := r.f.node("Big"); ok {
+		t.Error("the folder is still on the server")
+	}
+	r.wantSettled()
+}
+
+// The app is closed during the wait. Nothing was saved, and nothing is lost.
+func TestARestartDuringTheWaitLosesNothing(t *testing.T) {
+	for _, moved := range []bool{true, false} {
+		t.Run(fmt.Sprintf("moved=%v", moved), func(t *testing.T) {
+			r := newMoveRig(t, 60, nil)
+			r.watched()
+			aside := filepath.Join(t.TempDir(), "aside")
+			if err := os.Rename(r.abs("Big"), aside); err != nil {
+				t.Skip("cannot move between the temp folders:", err)
+			}
+			r.quick("Big")
+			if moved {
+				if err := os.Rename(aside, r.abs("Moved")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.e.folderMu.Lock()
+			r.e.folderHolds = nil // a new process
+			r.e.folderMu.Unlock()
+			r.full()
+			if moved {
+				r.wantMoves("Big -> Moved")
+				r.wantTree("Moved", "Big", 60)
+			} else {
+				if d := r.f.deletePaths(); len(d) > 0 {
+					t.Fatalf("deleted %v without waiting again", d)
+				}
+				r.expire("Big")
+				r.quick("Big")
+				if _, ok := r.f.node("Big"); ok {
+					t.Error("the deletion was lost")
+				}
+			}
+			r.wantSettled()
+		})
+	}
+}
+
+// Back where it was before the wait is over: nothing happened.
+func TestAFolderThatComesBack(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	r.watched()
+	aside := filepath.Join(t.TempDir(), "aside")
+	if err := os.Rename(r.abs("Big"), aside); err != nil {
+		t.Skip("cannot move between the temp folders:", err)
+	}
+	r.quick("Big")
+	if err := os.Rename(aside, r.abs("Big")); err != nil {
+		t.Fatal(err)
+	}
+	writeLocal(t, r.p.LocalDir, bigFile("Big", 0), "edited")
+	r.quick("Big")
+	if len(r.e.folderHoldsFor(r.pk)) > 0 {
+		t.Error("still held")
+	}
+	if d := r.f.deletePaths(); len(d) > 0 {
+		t.Errorf("deleted %v", d)
+	}
+	if r.f.putBody(bigFile("Big", 0)) != "edited" {
+		t.Error("the edit made meanwhile was not sent")
+	}
+	r.wantSettled()
+}
+
+// The guard on bulk deletions still judges a real one, waited for or not.
+func TestTheBulkDeleteGuardStillStopsAMassDeletion(t *testing.T) {
+	r := newMoveRig(t, 120, nil) // more than half of everything
+	r.watched()
+	if err := os.RemoveAll(r.abs("Big")); err != nil {
+		t.Fatal(err)
+	}
+	r.quick("Big")
+	r.expire("Big")
+	if _, err := r.e.SyncPaths(context.Background(), r.p, []string{"Big"}); err == nil || !strings.Contains(err.Error(), "refusing a bulk deletion") {
+		t.Errorf("err = %v, want the bulk deletion refused", err)
+	}
+	if _, err := r.e.SyncOnce(context.Background(), r.p); err == nil || !strings.Contains(err.Error(), "refusing a bulk deletion") {
+		t.Errorf("full pass: err = %v, want the bulk deletion refused", err)
+	}
+	r.wantNoTraffic()
+}
+
+// And a move that size is a move, not a deletion.
+func TestMovingMostOfTheAccountIsNotADeletion(t *testing.T) {
+	r := newMoveRig(t, 120, nil)
+	r.rename("Big", "Moved")
+	r.quick("Big", "Moved")
+	r.wantTree("Moved", "Big", 120)
+	r.wantNoTraffic()
+}
+
+// From one sync folder into another: two servers' worth of difference, so
+// never a MOVE. The new pair gets an upload, the old one a deletion.
+func TestAMoveBetweenTwoSyncFolders(t *testing.T) {
+	const n = 60
+	r := newMoveRig(t, n, map[string]davNode{"Second": {isDir: true, etag: "e-2", fileid: "2"}}, "Second")
+	p2 := Pair{LocalDir: t.TempDir(), RemoteRoot: "Second"}
+	ctx := context.Background()
+	r.settle(p2, "Second")
+	if err := os.Rename(r.abs("Big"), filepath.Join(p2.LocalDir, "Big")); err != nil {
+		t.Skip("cannot move between the temp folders:", err)
+	}
+	if _, err := r.e.SyncPaths(ctx, p2, []string{"Big"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.e.SyncOnce(ctx, p2); err != nil {
+		t.Fatal(err)
+	}
+	r.quick("Big")
+	r.wantMoves()
+	if got := len(r.f.putPaths()); got != n {
+		t.Errorf("%d uploads into the second folder, want %d", got, n)
+	}
+	if got := r.f.deletePaths(); !reflect.DeepEqual(got, []string{"Big"}) {
+		t.Errorf("deleted %v", got)
+	}
+	if _, ok := r.f.node(path.Join("Second", bigFile("Big", 0))); !ok {
+		t.Error("the files are not in the second folder")
+	}
+}
+
+// A MOVE doesn't loosen what a paused folder is.
+func TestAFrozenFolderSendsNoMove(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	if err := r.e.freezePair(r.p, config.Freeze{AtUnix: 1, Reason: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	r.rename("Big", "Moved")
+	if _, err := r.e.SyncPaths(context.Background(), r.p, []string{"Big", "Moved"}); err == nil {
+		t.Error("a paused folder synced")
+	}
+	if r.f.moveCount() != 0 {
+		t.Error("a paused folder sent a MOVE")
+	}
+}
+
+// Another computer gets the move as a rename: nothing removed, nothing fetched
+// again, nothing for its damage guard to stop.
+func TestTheOtherComputerSeesARename(t *testing.T) {
+	const n = 120
+	r := newMoveRig(t, n, nil)
+	e2, st2 := newHookEngine(t, r.e.client.Server())
+	p2 := Pair{LocalDir: t.TempDir()}
+	ctx := context.Background()
+	(&moveRig{t: t, f: r.f, e: e2, st: st2}).settle(p2, "")
+	r.rename("Big", "Other/Moved")
+	r.quick("Big", "Other/Moved")
+	gets := len(r.f.gets())
+	s, err := e2.syncRemoteDelta(ctx, p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.f.gets()) != gets || s.Downloaded+s.Failed != 0 || s.Moved != n {
+		t.Errorf("stats %+v, %d downloads", s, len(r.f.gets())-gets)
+	}
+	if _, err := os.Stat(filepath.Join(p2.LocalDir, "Other", "Moved", "sub", "f001.txt")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(p2.LocalDir, "Big")); err == nil {
+		t.Error("the old folder is still there")
+	}
+}
+
+func TestDropHeldFoldersLeavesTheRest(t *testing.T) {
+	e := &Engine{}
+	e.setFolderHold("k", "a", folderHold{kind: holdRetry, to: "b"})
+	e.setFolderHold("k", "gone", folderHold{kind: holdReleased, to: "x"})
+	acts := []engine.Action{
+		{Kind: engine.ActDeleteRemote, Path: "a/f"},
+		{Kind: engine.ActUpload, Path: "b/f"},
+		{Kind: engine.ActMoveRemote, Path: "c", Dest: "b/c"},
+		{Kind: engine.ActUpload, Path: "bb"},
+		{Kind: engine.ActDeleteRemote, Path: "gone"},
+	}
+	got := e.dropHeldFolders("k", acts)
+	if len(got) != 2 || got[0].Path != "bb" || got[1].Path != "gone" {
+		t.Errorf("kept %+v", got)
+	}
+	if got := e.dropHeldFolders("other pair", acts); len(got) != len(acts) {
+		t.Errorf("another pair's plan was cut to %+v", got)
+	}
+}

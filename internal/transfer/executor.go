@@ -53,7 +53,16 @@ type Executor struct {
 	Policy  ConflictPolicy
 	Pending []ConflictInfo
 
-	mu sync.Mutex // guards State writes and stats from transfer goroutines
+	// Relocated names folders that are gone here because their files went to
+	// another folder (old -> new) and could not be moved on the server in one go.
+	// The server's old copy of a file is not deleted while the new one could not
+	// be sent: until then it is the only copy there (Deck d1225).
+	Relocated map[string]string
+	// Unsent are paths the caller left out of the plan although they still have
+	// to be sent (blocked, held, or with the long-transfer lane).
+	Unsent []string
+
+	mu sync.Mutex // guards State writes, stats and Unsent from transfer goroutines
 }
 
 // newestChoice picks the side with the more recent modification time for an
@@ -153,6 +162,7 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 		e.report(a, err)
 		if err != nil {
 			slog.Debug("mkdir-remote failed", "path", a.Path, "err", err) // see recordActionResult for the user-facing log
+			e.markUnsent(a.Path)
 			stats.Failed++
 			continue
 		}
@@ -160,11 +170,15 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 	}
 
 	// 2. Moves/renames (cheap — no re-transfer).
+	var unmoved []string // still under their old name on the server
 	for _, a := range moves {
 		err := e.applyMove(ctx, a)
 		e.report(a, err)
 		if err != nil {
 			slog.Error("move failed", "kind", a.Kind, "from", a.Path, "to", a.Dest, "err", err)
+			if a.Kind == engine.ActMoveRemote {
+				unmoved = append(unmoved, a.Path)
+			}
 			stats.Failed++
 			continue
 		}
@@ -231,7 +245,12 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 
 	// 5. Deletions, children before parents.
 	sortByPathDesc(deletes)
+	unmoved = append(unmoved, e.unsentOldNames()...)
 	for _, a := range deletes {
+		if a.Kind == engine.ActDeleteRemote && overlapsAny(a.Path, unmoved) {
+			slog.Warn("keeping the server's old copy: its new place has not been accepted yet", "path", a.Path)
+			continue // its row stays, so a later pass plans it again
+		}
 		err := e.applyDelete(ctx, a)
 		e.report(a, err)
 		if err != nil {
@@ -247,6 +266,40 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 	}
 
 	return stats, nil
+}
+
+func (e *Executor) markUnsent(rel string) {
+	e.mu.Lock()
+	e.Unsent = append(e.Unsent, rel)
+	e.mu.Unlock()
+}
+
+// unsentOldNames is where the server still holds what this run could not send:
+// each unsent path in a relocated folder under its name in the old one.
+func (e *Executor) unsentOldNames() []string {
+	var out []string
+	for from, to := range e.Relocated {
+		for _, u := range e.Unsent {
+			switch {
+			case u == to || strings.HasPrefix(to, u+"/"):
+				out = append(out, from) // the new folder itself, or one above it
+			case strings.HasPrefix(u, to+"/"):
+				out = append(out, from+u[len(to):])
+			}
+		}
+	}
+	return out
+}
+
+// overlapsAny reports whether deleting p would take one of paths with it, or p
+// is inside one of them.
+func overlapsAny(p string, paths []string) bool {
+	for _, q := range paths {
+		if p == q || strings.HasPrefix(q, p+"/") || strings.HasPrefix(p, q+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // runTransfers downloads/uploads with a bounded worker pool.
@@ -267,6 +320,9 @@ func (e *Executor) runTransfers(ctx context.Context, transfers []engine.Action, 
 			}
 			err := e.applyTransfer(ctx, a)
 			e.report(a, err)
+			if err != nil && a.Kind == engine.ActUpload {
+				e.markUnsent(a.Path)
+			}
 			if errors.Is(err, ErrUploadInProgress) {
 				// Another pass is sending this file right now and reports the
 				// outcome itself; if it fails, the file is still changed and the
