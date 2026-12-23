@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -19,13 +20,53 @@ import (
 func fakePlaceholders(t *testing.T, hydrated, dehydrated map[string]bool) {
 	t.Helper()
 	stopFinishedWatchers(t)
-	origP, origR := cfIsPlaceholder, cfRevertPlaceholder
+	origP, origC, origR := cfIsPlaceholder, cfIsCloudFile, cfRevertPlaceholder
 	cfIsPlaceholder = func(fi os.FileInfo, full string) bool {
 		rel := filepath.ToSlash(filepath.Base(full)) // test trees are flat or use full match below
 		_ = rel
 		return hydrated[filepath.ToSlash(full)] || dehydrated[filepath.ToSlash(full)]
 	}
-	t.Cleanup(func() { stopTestWatchers(t); cfIsPlaceholder, cfRevertPlaceholder = origP, origR })
+	cfIsCloudFile = cfIsPlaceholder // these files carry no real cloud tag
+	t.Cleanup(func() {
+		stopTestWatchers(t)
+		cfIsPlaceholder, cfIsCloudFile, cfRevertPlaceholder = origP, origC, origR
+	})
+}
+
+// A junction or a symlink is a reparse point as well, but not a cloud file:
+// it is never counted, turned back or removed, and what it points at is not
+// this folder's.
+func TestScanRevertLeavesLinksAlone(t *testing.T) {
+	dir, target := t.TempDir(), t.TempDir()
+	inside := filepath.Join(target, "inside.txt")
+	if err := os.WriteFile(inside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	junction, link := filepath.Join(dir, "junction"), filepath.Join(dir, "link.txt")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v %s", err, out)
+	}
+	links := []string{junction}
+	if err := os.Symlink(inside, link); err == nil { // needs a privilege not every PC grants
+		links = append(links, link)
+	}
+	plan, err := ScanRevert(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Total() != 0 {
+		t.Errorf("counted as cloud files: %+v", plan)
+	}
+	// Nor if a list says so: what is there now decides.
+	res := RevertPlan{Dehydrated: []string{"junction", "link.txt"}}.Run(context.Background(), dir, nil)
+	if res.Deleted != 0 {
+		t.Errorf("res = %+v", res)
+	}
+	for _, p := range append(links, inside) {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("%s is gone: %v", p, err)
+		}
+	}
 }
 
 func TestScanRevertClassifies(t *testing.T) {
