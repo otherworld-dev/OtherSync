@@ -364,7 +364,10 @@ func (a *App) runAdoptConvert(ctx context.Context, job *switchJob, m *odMount, p
 		w.Poke() // placeholder the replaced stubs and anything server-only
 	}
 	if len(res.Uploads) > 0 {
-		a.runAdoptUploads(upload, dir, root, res.Uploads, w)
+		a.runAdoptUploads(ctx, m.accountID, upload, dir, root, res.Uploads, w)
+	}
+	if ctx.Err() != nil {
+		return // switched away or stopped during the uploads: nothing here is news now
 	}
 	// The switch is only DONE here, long after the click — say so explicitly
 	// (a silent finish reads as "did it even work?"). A resume is not a switch
@@ -423,20 +426,30 @@ func thousands(n int) string {
 // the next reconcile reads the just-uploaded file as "server changed" and
 // re-downloads every one of them (seen live on the first VM test). It also
 // never reads a.eng, so a sign-out mid-adopt can't nil-pointer this goroutine.
-func (a *App) runAdoptUploads(upload func(ctx context.Context, localPath, remotePath string) error, dir, root string, uploads []vfs.UploadItem, w *vfs.Watcher) {
+//
+// ctx is the conversion's: it ends when the root is unmounted or turned back,
+// and the uploads with it. What isn't uploaded by then is a plain local file,
+// for whatever syncs the folder next. Nothing is said about it: after a "start
+// fresh" the files are gone, so "still safe on this PC" would be untrue.
+func (a *App) runAdoptUploads(ctx context.Context, acct string, upload func(ctx context.Context, localPath, remotePath string) error, dir, root string, uploads []vfs.UploadItem, w *vfs.Watcher) {
 	failed := vfs.UploadPending(dir, root, uploads, vfs.AdoptOps{
 		Upload: func(rel, remoteRel string) error {
 			// remoteRel is the server-side (escaped) name; rel names the local file.
 			remote := strings.Trim(root+"/"+remoteRel, "/")
-			return upload(a.ctx, filepath.Join(dir, filepath.FromSlash(rel)), remote)
+			return upload(ctx, filepath.Join(dir, filepath.FromSlash(rel)), remote)
 		},
-		Log: func(f string, args ...any) { slog.Info("vfs", "msg", fmt.Sprintf(f, args...)) },
+		Log:  func(f string, args ...any) { slog.Info("vfs", "msg", fmt.Sprintf(f, args...)) },
+		Stop: func() bool { return ctx.Err() != nil },
 	})
+	if ctx.Err() != nil {
+		slog.Info("adopt: uploads stopped with the mount", "account", acct)
+		return
+	}
 	if failed > 0 {
 		slog.Warn("adopt: uploads incomplete — files stay local as plain files; switching to virtual files again re-offers them", "failed", failed)
 		if a.NotificationsEnabled() {
 			notify.Toast(brand.Current.Name,
-				fmt.Sprintf("%d file(s) couldn't be uploaded while taking over your folder. They're still safe on this PC — switch to virtual files again later to retry.", failed), "")
+				forAccount(acct, fmt.Sprintf("%d file(s) couldn't be uploaded while taking over your folder. They're still safe on this PC — switch to virtual files again later to retry.", failed)), "")
 		}
 	}
 	if w != nil {

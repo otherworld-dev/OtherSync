@@ -169,6 +169,7 @@ func (a *App) revertAndSwitch(acct string) string {
 	if err := a.markLeavingVirtual(acct); err != nil {
 		return stop(msgUnreadable)
 	}
+	a.stopConvert(m) // the uploads of a conversion may still be running
 	// Unmounting, for whatever reason, stops the revert.
 	a.setConvertCancel(m, cancel)
 	// The watcher must not see the revert's stub deletes as user deletes — and
