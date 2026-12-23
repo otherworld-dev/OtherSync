@@ -35,8 +35,13 @@ func (d Dirs) LoadPostRevert() []string {
 	return out
 }
 
-// MarkPostRevert records that dir has just left virtual-files mode.
+// MarkPostRevert records that dir has just left virtual-files mode. The file
+// is shared by every account, so the read and the write are one locked step:
+// one account closing its window must not lose another's mark.
 func (d Dirs) MarkPostRevert(dir string) error {
+	mu := fileMutex(d.PostRevertFile())
+	mu.Lock()
+	defer mu.Unlock()
 	cur := d.LoadPostRevert()
 	for _, p := range cur {
 		if strings.EqualFold(p, dir) {
@@ -48,6 +53,9 @@ func (d Dirs) MarkPostRevert(dir string) error {
 
 // ClearPostRevert drops dir once it has completed a clean pass.
 func (d Dirs) ClearPostRevert(dir string) error {
+	mu := fileMutex(d.PostRevertFile())
+	mu.Lock()
+	defer mu.Unlock()
 	cur := d.LoadPostRevert()
 	out := make([]string, 0, len(cur))
 	for _, p := range cur {

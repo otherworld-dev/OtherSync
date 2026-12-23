@@ -72,8 +72,11 @@ type Settings struct {
 	// AccentCustom is the user's own accent, "#RRGGBB", used when AccentSource
 	// is "custom". The windows fit it per theme so it stays readable.
 	AccentCustom string `json:"accentCustom,omitempty"`
-	// SyncMode: "live" (default; real files, full two-way sync) or "ondemand"
-	// (experimental; online-only placeholders that download when opened).
+	// SyncMode is the app-wide file availability from before each account had
+	// its own (AccountState.SyncMode): "live" (default; real files, full
+	// two-way sync) or "ondemand" (online-only placeholders that download when
+	// opened). It decides for an account with none recorded, and is kept equal
+	// to the shown account's mode so an older version finds a sensible value.
 	SyncMode string `json:"syncMode"`
 	// AllowedFilenames are exact filenames the user permits even when normally
 	// blocked (the builtin web-config block — .htaccess/.htpasswd/.user.ini — or
