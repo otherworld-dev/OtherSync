@@ -415,7 +415,12 @@ const outOfContainerTimeout = 30 * time.Second
 // first request silently never ran) or had its own task XML deleted by the
 // first script's clean-up before schtasks read it ("schtasks create failed:
 // … The system cannot find the file specified").
-func runOutOfContainer(action, body string) error {
+func runOutOfContainer(action, body string) error { return RunOutOfContainer(action, body) }
+
+// RunOutOfContainer is runOutOfContainer for the app's other out-of-package
+// work (the Start-menu folder). action names the run in the log; body is
+// PowerShell that must reach its end, whatever happens in it.
+func RunOutOfContainer(action, body string) error {
 	outOfContainerMu.Lock()
 	defer outOfContainerMu.Unlock()
 

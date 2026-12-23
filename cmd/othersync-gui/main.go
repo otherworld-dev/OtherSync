@@ -263,10 +263,15 @@ func main() {
 	// Re-point any app shortcut whose icon path died with a previous app
 	// identity (a re-signing, or a move to the Store build) — taskbar pins in
 	// particular, which nothing else ever rewrites. See appshortcuts.go.
-	go svc.repairAppShortcutIcons()
-	// Show the Start-menu folder under the product's name after a rename
-	// (it keeps its path). See shortcutsfolder.go.
-	go labelShortcutsFolder()
+	// First, though, shortcuts Windows had put in the package's private storage
+	// go to the real Start menu: the other two work on what is in the folder.
+	go func() {
+		settleStrandedShortcuts()
+		go svc.repairAppShortcutIcons()
+		// Show the Start-menu folder under the product's name after a rename
+		// (it keeps its path). See shortcutsfolder.go.
+		labelShortcutsFolder()
+	}()
 
 	signedIn := hasAccount()
 	if !signedIn {

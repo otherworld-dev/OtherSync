@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -205,6 +206,10 @@ func createAppShortcut(id, name, aumid, icoPath string) error {
 	dir := shortcutsDir()
 	if dir == "" {
 		return errors.New("no Start menu folder")
+	}
+	if err := settleShortcutsFolder(); err != nil {
+		// Still worth writing: the next start moves it over (settleStrandedShortcuts).
+		slog.Warn("could not make the real Start menu folder", "err", err)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
