@@ -52,29 +52,32 @@ func CoalesceRenames(
 	}
 
 	consumed := make([]bool, len(actions))
-	out := make([]Action, 0, len(actions))
+	moves := make(map[int]Action) // index of the new path's action -> the move that replaces it
 
 	for i, a := range actions {
-		if consumed[i] {
-			continue
-		}
 		switch a.Kind {
 		case ActDownload:
 			if x, ok := matchRemoteRename(a.Path, base, remote, local, byFileID, delLocalIdx, consumed); ok {
 				consumed[delLocalIdx[x]] = true
-				consumed[i] = true
-				out = append(out, Action{Kind: ActMoveLocal, Path: x, Dest: a.Path, Reason: "renamed on server"})
-				continue
+				moves[i] = Action{Kind: ActMoveLocal, Path: x, Dest: a.Path, Reason: "renamed on server"}
 			}
 		case ActUpload:
 			if x, ok := matchLocalRename(a.Path, base, local, bySig, delRemoteIdx, consumed, hashLocal); ok {
 				consumed[delRemoteIdx[x]] = true
-				consumed[i] = true
-				out = append(out, Action{Kind: ActMoveRemote, Path: x, Dest: a.Path, Reason: "renamed locally"})
-				continue
+				moves[i] = Action{Kind: ActMoveRemote, Path: x, Dest: a.Path, Reason: "renamed locally"}
 			}
 		}
-		out = append(out, a)
+	}
+
+	// Only now is every matched delete known: one that sorts before its new path
+	// used to be sent as well, right after the move.
+	out := make([]Action, 0, len(actions))
+	for i, a := range actions {
+		if m, ok := moves[i]; ok {
+			out = append(out, m)
+		} else if !consumed[i] {
+			out = append(out, a)
+		}
 	}
 	return out
 }
