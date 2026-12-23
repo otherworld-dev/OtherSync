@@ -330,6 +330,9 @@ func (a *App) switchMode(acct, mode string) string {
 		return msg
 	}
 	defer a.endJob(job)
+	if prev, err := a.modeOf(acct); err == nil && prev != config.ModeOnDemand {
+		clearAdoptResume(acct) // a plan from an earlier spell describes other files
+	}
 	return a.applyMode(acct, mode, false)
 }
 
@@ -499,6 +502,7 @@ func (a *App) applyMode(acct, mode string, clear bool) string {
 			resume()
 			return "Couldn't save the setting: " + err.Error()
 		}
+		clearAdoptResume(acct) // nothing is converted now, so nothing is owed
 		if hadRoot {
 			slog.Info("mode switch: unmounting this account's root", "account", acct)
 			step.unmount(acct)

@@ -190,13 +190,18 @@ func (a *App) adoptAndSwitch(acct string) string {
 	// chosen for good.
 	a.takeSetupFolder(acct)
 	if len(pending.plan.Entries) > 0 {
-		// This switch was scanned afresh, so an older resume record describes a
-		// folder state that no longer exists; the new plan records its own.
-		clearAdoptResume(acct)
+		// On disk as well as staged, replacing any older record: if the account
+		// can't restart, or the app dies before the mount, the next mount of this
+		// folder finds it and keeps the promise made to the user.
+		saveAdoptResume(acct, pending.dir, "", pending.plan)
 		a.stageAdopt(pending)
 		defer a.stageAdopt(nil) // taken by the mount; dead if the mount failed
 	}
-	return a.applyMode(acct, config.ModeOnDemand, false)
+	msg = a.applyMode(acct, config.ModeOnDemand, false)
+	if mode, err := a.modeOf(acct); err == nil && mode != config.ModeOnDemand {
+		clearAdoptResume(acct) // refused: the files stay as they are
+	}
+	return msg
 }
 
 // cancelAdopt answers "no" to an account's switch to virtual files: a running

@@ -40,6 +40,7 @@ func (a *App) startFresh(acct, mode string) string {
 	}
 	defer a.endJob(job)
 	a.takePendingAdopt(acct) // the scan's keep-my-files plan no longer applies
+	clearAdoptResume(acct)
 	return a.applyMode(acct, mode, true)
 }
 

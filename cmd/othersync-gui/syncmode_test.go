@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/otherworld-dev/othersync/internal/account"
 	"github.com/otherworld-dev/othersync/internal/agent"
 	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/vfs"
 )
 
 // modeRig is an app with two accounts, "a" shown and "b" in the background,
@@ -375,7 +377,17 @@ func TestSwitchRefusalsChangeNothing(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			r := newModeRig(t)
 			c.prep(t, r)
-			before, _ := r.d.WithAccount("b").LoadAccountState()
+			type setup struct{ state, pairs string }
+			read := func(id string) setup { // as on disk: one case is unreadable on purpose
+				ad := r.d.WithAccount(id)
+				s, _ := os.ReadFile(ad.AccountStateFile())
+				p, _ := os.ReadFile(ad.PairsFile())
+				return setup{string(s), string(p)}
+			}
+			before := map[string]setup{"a": read("a"), "b": read("b")}
+			if before["a"] == before["b"] {
+				t.Fatal("the accounts are set up alike, so this would prove little")
+			}
 			if msg := r.SetSyncMode(c.cmd); msg == "" {
 				t.Fatal("it went ahead")
 			}
@@ -384,8 +396,10 @@ func TestSwitchRefusalsChangeNothing(t *testing.T) {
 					t.Errorf("it did %q", call)
 				}
 			}
-			if after, _ := r.d.WithAccount("b").LoadAccountState(); !reflect.DeepEqual(before, after) {
-				t.Errorf("saved %+v", after)
+			for id, was := range before {
+				if now := read(id); now != was {
+					t.Errorf("%s was changed: %+v, was %+v", id, now, was)
+				}
 			}
 			if r.heldAccount("a")+r.heldAccount("b") != "" || r.switchUnderWay("") != "" {
 				t.Error("the account is left held or busy")
@@ -723,9 +737,101 @@ func TestAdoptNeedsItsOwnPlan(t *testing.T) {
 	if len(r.calls) != 0 {
 		t.Fatalf("something happened: %v", r.calls)
 	}
-	r.setPendingAdopt(&adoptPending{acct: "b", dir: filepath.Join(r.home, "bob")})
-	if msg := r.SetSyncMode("acct:b\nondemand-adopt"); msg != "" || !r.accountMounted("b") {
-		t.Errorf("its own plan: %q", msg)
+}
+
+// The confirmed plan is there for the mount that follows, on disk as well as
+// staged: if the app dies before that mount, the next one finishes the job.
+// A refused switch leaves neither.
+func TestConfirmedPlanReachesTheMount(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("virtual files are Windows only")
+	}
+	bob := func(r *modeRig) string { return filepath.Join(r.home, "bob") }
+	plan := vfs.ResumePlan([]vfs.Entry{{Rel: "both.txt", Action: vfs.ActionConflict}}, nil)
+	confirm := func(r *modeRig) string {
+		r.setPendingAdopt(&adoptPending{acct: "b", dir: bob(r), plan: plan})
+		return r.SetSyncMode("acct:b\nondemand-adopt")
+	}
+	owed := func(r *modeRig) int { return len(loadAdoptResume("b", bob(r), "")) }
+
+	t.Run("mounted", func(t *testing.T) {
+		r := newModeRig(t)
+		r.use(t, "b", "live", bob(r))
+		start := r.steps.startEngine
+		var staged *adoptPending
+		onDisk := 0
+		r.steps.startEngine = func(id string, shown bool, prev *agent.Engine) {
+			onDisk = owed(r)
+			if p := r.takeStagedAdopt("a", bob(r)); p != nil {
+				t.Error("another account's mount got the plan")
+			}
+			staged = r.takeStagedAdopt(id, bob(r))
+			start(id, shown, prev)
+		}
+		if msg := confirm(r); msg != "" || !r.accountMounted("b") {
+			t.Fatalf("%q", msg)
+		}
+		if staged == nil || len(staged.plan.Entries) != 1 {
+			t.Fatalf("the mount got %+v", staged)
+		}
+		if onDisk != 1 {
+			t.Errorf("%d entries on disk before the mount, want 1", onDisk)
+		}
+	})
+	t.Run("the account doesn't come back", func(t *testing.T) {
+		r := newModeRig(t)
+		r.use(t, "b", "live", bob(r))
+		r.steps.startEngine = func(string, bool, *agent.Engine) {}
+		if msg := confirm(r); msg == "" {
+			t.Fatal("reported as done")
+		}
+		if r.preMountAdopt != nil {
+			t.Error("the plan is still staged")
+		}
+		if owed(r) != 1 {
+			t.Error("nothing left for the next start to finish")
+		}
+		// Going another way, it is for a folder state that is gone.
+		r.addSecondary("b", &secondaryEngine{eng: &agent.Engine{Account: account.Account{ID: "b"}}, cancel: func() {}})
+		if r.SetSyncMode("acct:b\nlive"); owed(r) != 0 {
+			t.Error("going back to live left the plan behind")
+		}
+	})
+	t.Run("refused", func(t *testing.T) {
+		r := newModeRig(t)
+		r.use(t, "b", "live", bob(r))
+		r.stopHangs = true
+		if msg := confirm(r); msg == "" {
+			t.Fatal("it went ahead")
+		}
+		if owed(r) != 0 || r.preMountAdopt != nil {
+			t.Error("a refused switch left the plan behind")
+		}
+	})
+	t.Run("start fresh", func(t *testing.T) {
+		r := newModeRig(t)
+		r.use(t, "b", "live", bob(r))
+		saveAdoptResume("b", bob(r), "", plan)
+		if msg := r.SetSyncMode("acct:b\nondemand-fresh"); msg != "" || owed(r) != 0 {
+			t.Errorf("%q, %d entries still owed for files that are gone", msg, owed(r))
+		}
+	})
+}
+
+// Uploads after a conversion end with the mount, and say nothing: after a
+// "start fresh" the files they are about are gone.
+func TestAdoptUploadsStopWithTheMount(t *testing.T) {
+	r := newModeRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var asked []string
+	upload := func(ctx context.Context, local, remote string) error {
+		asked = append(asked, remote)
+		cancel()
+		return ctx.Err()
+	}
+	r.runAdoptUploads(ctx, "b", upload, r.home, "", []vfs.UploadItem{{Rel: "1", RemoteRel: "1"}, {Rel: "2", RemoteRel: "2"}}, nil)
+	if runtime.GOOS == "windows" && !slices.Equal(asked, []string{"1"}) {
+		t.Errorf("uploaded %v, want only the first", asked)
 	}
 }
 
