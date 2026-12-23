@@ -5431,7 +5431,7 @@ func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
 	a.acctMu.Lock()
 	delete(a.acctStatus, id)
 	a.acctMu.Unlock()
-	if err := forgetAccountFiles(d, id, clearData, account.DeleteSecret, a.clearSyncData); err != nil {
+	if err := forgetAccountFiles(d, id, a.shownID(), clearData, account.DeleteSecret, a.clearSyncData); err != nil {
 		return err.Error()
 	}
 	// Folders held back because the removed account used them too can sync
@@ -5446,9 +5446,22 @@ func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
 // its sync setup and local sync database only when clearData is set. The
 // secret deleter and the data clearer are injected so tests stay off the real
 // keychain.
-func forgetAccountFiles(d config.Dirs, id string, clearData bool, deleteSecret func(string) error, clear func(config.Dirs, string)) error {
+//
+// shownID is the account on screen ("" = none). When the store default is the
+// one going, which only happens while a switch or a sign-in is under way, the
+// shown account becomes the default in the same write. Left blank, the default
+// falls back to the first account in the file, so the next launch could open
+// on another one.
+func forgetAccountFiles(d config.Dirs, id, shownID string, clearData bool, deleteSecret func(string) error, clear func(config.Dirs, string)) error {
 	_ = deleteSecret(id)
-	if err := account.Update(d.AccountsFile(), func(s *account.Store) error { s.Remove(id); return nil }); err != nil {
+	if err := account.Update(d.AccountsFile(), func(s *account.Store) error {
+		wasDefault := s.DefaultID == id
+		s.Remove(id)
+		if wasDefault && shownID != "" {
+			_ = s.SetDefault(shownID) // no longer configured: the usual fallback stands
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	if clearData {
@@ -5498,6 +5511,12 @@ func (a *App) SignOut(acct string, clearData bool) string {
 	}
 	a.disconnectAllOnDemand()
 	a.stopEngine()
+	// Normally a no-op: stopEngine has just stopped the background accounts
+	// too. But a switch finishing since the route was chosen can have made the
+	// target one of them again, and its data is about to be removed.
+	if target != "" {
+		a.stopSecondary(target)
+	}
 	a.setShowOnSignIn("")
 	moreAccounts := false
 	// Remove the account resolved above by its id, not whatever is the default
