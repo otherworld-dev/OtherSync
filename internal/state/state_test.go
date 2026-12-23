@@ -116,7 +116,7 @@ func TestBaselineMountRootPersists(t *testing.T) {
 // Open must add the column itself — and read the old rows as "not a root".
 func TestOpenAddsMountRootToAnOlderDatabase(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "state.db")
-	old, err := sql.Open("sqlite", dbPath)
+	old, err := sql.Open(driverName, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestDeleteBaselineAll(t *testing.T) {
 // old row read as "no key", so the ETag alone decides until the file syncs.
 func TestBaselineContentKeyPersistsAndMigrates(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "state.db")
-	old, err := sql.Open("sqlite", dbPath)
+	old, err := sql.Open(driverName, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
