@@ -597,6 +597,14 @@ func (a *App) startSecondaries(ctx context.Context) {
 			pairs = a.prepareLivePairs(eng)
 		}
 		a.addSecondary(id, &secondaryEngine{eng: eng, cancel: cancel})
+		// Building the engine asked the server things, and the account may have
+		// signed out meanwhile. Sign-out removes it from the store and then stops
+		// it here, so looking after registering leaves no gap between the two.
+		if !accountConfigured(d, id) {
+			slog.Info("account signed out while it was starting", "account", ac.LoginName)
+			a.stopSecondary(id)
+			continue
+		}
 		// Its conflicts, can't-sync files and locks count toward "N items
 		// need you": drop the cached counts when they change. Only the
 		// counts: the windows' "conflicts"/"blocked"/... events reload the
@@ -706,6 +714,17 @@ func (a *App) refreshOverlayRoots() {
 		dirs = append(dirs, dir)
 	}
 	a.eng.SetOverlayRoots(dirs)
+}
+
+// accountConfigured reports whether id is still in the accounts file. One that
+// can't be read counts as yes: a passing read error must not stop an account.
+func accountConfigured(d config.Dirs, id string) bool {
+	st, err := account.LoadStore(d.AccountsFile())
+	if err != nil {
+		return true
+	}
+	_, ok := st.Find(id)
+	return ok
 }
 
 // stopSecondary stops one background account engine and its on-demand mounts.
@@ -5436,9 +5455,13 @@ func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
 	a.acctMu.Lock()
 	delete(a.acctStatus, id)
 	a.acctMu.Unlock()
-	if err := forgetAccountFiles(d, id, a.shownID(), clearData, account.DeleteSecret, a.clearSyncData); err != nil {
+	if err := forgetAccountFiles(d, id, a.shownID(), clearData, account.DeleteSecret, func(ad config.Dirs, acct string) {
+		a.stopSecondary(acct) // started again before it left the store (startSecondaries)
+		a.clearSyncData(ad, acct)
+	}); err != nil {
 		return err.Error()
 	}
+	a.stopSecondary(id)
 	// Folders held back because the removed account used them too can sync
 	// again: re-ask the gate now rather than at the next start. Live mode only;
 	// in on-demand mode an account's pairs must never get live watchers.
@@ -5535,6 +5558,7 @@ func (a *App) SignOut(acct string, clearData bool) string {
 		return nil
 	})
 	if target != "" {
+		a.stopSecondary(target) // again, now that nothing can start it any more
 		// Its root, if its engine wasn't running to unmount it above.
 		a.unregisterRecordedRoot(target)
 		if clearData {
