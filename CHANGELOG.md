@@ -35,6 +35,14 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   back. The update's download address is also checked before use.
 - An account signed out while it was still starting no longer keeps syncing until
   the app is restarted.
+- A folder removed from syncing, and added again while its last sync was still
+  running, could no longer be stopped. Files deleted from it afterwards were then
+  deleted on the server too.
+- Right after leaving virtual files, a missing file is always restored rather than
+  deleted on the server, even if the app can't read which folders that applies to.
+- Linux: app windows open the app rather than staying on the loading screen, links
+  to other sites open in your browser, the flyout opens beside the panel and from
+  the tray menu, and signing in says what to do when there is no password store.
 
 ## [0.5.0] - 2026-12-02
 
