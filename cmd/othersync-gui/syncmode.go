@@ -345,6 +345,9 @@ type modeSteps struct {
 	startEngine    func(id string, shown bool, prev *agent.Engine)
 	clearDir       func(dir string) error
 	settled        func(id, mode string, before map[string]string, rootChanged bool)
+	// For the flows that restart everything around a switch (signinagain.go).
+	start     func()
+	hasSecret func(id string) bool
 }
 
 func (a *App) steps() modeSteps {
@@ -381,6 +384,11 @@ func (a *App) steps() modeSteps {
 		},
 		clearDir: deleteDirContents,
 		settled:  a.modeSettled,
+		start:    func() { a.start(a.ctx) },
+		hasSecret: func(id string) bool {
+			_, err := account.LoadSecret(id)
+			return err == nil
+		},
 	}
 }
 

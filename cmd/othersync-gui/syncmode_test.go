@@ -47,7 +47,7 @@ func newModeRig(t *testing.T) *modeRig {
 	)
 	r := &modeRig{App: &App{ctx: context.Background()}, d: d, home: t.TempDir(), heldBusy: map[string]string{}}
 	r.eng = &agent.Engine{Account: account.Account{ID: "a", LoginName: "amy"}}
-	r.addSecondary("b", &secondaryEngine{eng: &agent.Engine{Account: account.Account{ID: "b", LoginName: "bob"}}})
+	r.addSecondary("b", &secondaryEngine{eng: &agent.Engine{Account: account.Account{ID: "b", LoginName: "bob"}}, cancel: func() {}})
 	note := func(step, id string) {
 		r.calls = append(r.calls, step+" "+id)
 		r.heldBusy[step] = r.heldAccount(id)
@@ -85,7 +85,7 @@ func newModeRig(t *testing.T) *modeRig {
 			if shown {
 				r.eng = &agent.Engine{Account: prev.Account}
 			} else {
-				r.addSecondary(id, &secondaryEngine{eng: &agent.Engine{Account: prev.Account}})
+				r.addSecondary(id, &secondaryEngine{eng: &agent.Engine{Account: prev.Account}, cancel: func() {}})
 			}
 			s, _ := d.WithAccount(id).LoadAccountState()
 			if mode, err := r.modeOf(id); err == nil && mode == config.ModeOnDemand && !r.noMount {
@@ -98,8 +98,37 @@ func newModeRig(t *testing.T) *modeRig {
 			r.changed = rootChanged
 		},
 	}
+	r.steps.hasSecret = func(string) bool { return true }
+	r.steps.start = func() { // the default account shown, the others behind it
+		r.calls = append(r.calls, "start all")
+		_, st, _ := accountsAndDirs()
+		def, _ := st.Default()
+		r.eng = &agent.Engine{Account: def}
+		for _, ac := range st.Accounts {
+			if ac.ID != def.ID && !r.isAuthLost(ac.ID) {
+				r.addSecondary(ac.ID, &secondaryEngine{eng: &agent.Engine{Account: ac}, cancel: func() {}})
+			}
+		}
+	}
 	r.testSteps = &r.steps
 	return r
+}
+
+// oneEngineEach checks what every restart must leave behind: shown runs as the
+// shown account, and behind it only the accounts in back.
+func (r *modeRig) oneEngineEach(t *testing.T, shown string, back ...string) {
+	t.Helper()
+	if r.eng == nil || r.eng.Account.ID != shown {
+		t.Fatalf("%q isn't the shown account", shown)
+	}
+	got := []string{}
+	for id := range r.secs() {
+		got = append(got, id)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, back) {
+		t.Fatalf("running behind it: %v, want %v", got, back)
+	}
 }
 
 // use sets an account up: its mode, its folder and its whole-account pair or,
@@ -720,4 +749,97 @@ func withPolicyMode(a *App, mode string) {
 	a.licMu.Lock()
 	defer a.licMu.Unlock()
 	a.pol.SyncMode = mode
+}
+
+// The shown account's sign-in is turned down while another account is switching:
+// nothing stops or starts until the switch is over. Doing it in the middle
+// left the switched account with two engines.
+func TestSignInLostDuringASwitch(t *testing.T) {
+	r := newModeRig(t)
+	r.use(t, "a", "live", filepath.Join(r.home, "amy"))
+	r.use(t, "b", "live", filepath.Join(r.home, "bob"))
+	r.noMount = true // the restart below would otherwise reach Windows
+	inSwitch, carryOn := make(chan struct{}), make(chan struct{})
+	r.steps.stopFolders = func(*agent.Engine) bool {
+		close(inSwitch)
+		<-carryOn
+		return true
+	}
+	turnedDown := r.eng
+	switched := make(chan string, 1)
+	go func() { switched <- r.SetSyncMode("acct:b\nondemand") }()
+	<-inSwitch
+	type result struct {
+		lost, next string
+		ok         bool
+	}
+	replaced := make(chan result, 1)
+	go func() {
+		lost, next, ok := r.replaceShown(turnedDown)
+		replaced <- result{lost.ID, next.ID, ok}
+	}()
+	select {
+	case <-replaced:
+		t.Fatal("it didn't wait for the switch")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if r.eng != turnedDown || r.secondary("b") == nil {
+		t.Fatal("engines were stopped in the middle of the switch")
+	}
+	close(carryOn)
+	<-switched
+	if got := <-replaced; got != (result{"a", "b", true}) {
+		t.Fatalf("got %+v", got)
+	}
+	r.oneEngineEach(t, "b")
+	if !r.isAuthLost("a") {
+		t.Error("a isn't asked to sign in")
+	}
+	if i := slices.Index(r.calls, "start all"); i != len(r.calls)-1 {
+		t.Errorf("the restart wasn't last: %v", r.calls)
+	}
+	// Late news from the engine that is gone changes nothing.
+	calls := len(r.calls)
+	if _, _, ok := r.replaceShown(turnedDown); ok || len(r.calls) != calls {
+		t.Error("an engine that no longer runs restarted everything")
+	}
+	r.oneEngineEach(t, "b")
+}
+
+func TestSignInLostWithNoOtherAccountToShow(t *testing.T) {
+	r := newModeRig(t)
+	r.steps.hasSecret = func(string) bool { return false }
+	if _, next, ok := r.replaceShown(r.eng); !ok || next.ID != "" {
+		t.Fatalf("shows %q (%v)", next.ID, ok)
+	}
+	if r.eng != nil || len(r.secs()) != 0 || !r.authLost.Load() {
+		t.Error("something still runs, or no sign-in is asked for")
+	}
+}
+
+// Signing in again with nothing shown: the background accounts still running
+// are stopped first, since one of them may be the account shown next.
+func TestRestartShownStopsBackgroundAccounts(t *testing.T) {
+	r := newModeRig(t)
+	stopped := false
+	r.eng = nil
+	r.addSecondary("b", &secondaryEngine{eng: &agent.Engine{Account: account.Account{ID: "b"}}, cancel: func() { stopped = true }})
+	r.restartShown()
+	if !stopped {
+		t.Error("b's old engine still runs")
+	}
+	r.oneEngineEach(t, "a", "b")
+}
+
+// A background account turned down is stopped only if it is still that engine.
+func TestDropTurnedDownIgnoresANewerEngine(t *testing.T) {
+	r := newModeRig(t)
+	r.dropTurnedDown("b", &agent.Engine{})
+	if r.secondary("b") == nil {
+		t.Fatal("the engine running now was stopped")
+	}
+	r.dropTurnedDown("b", r.secondary("b").eng)
+	if r.secondary("b") != nil {
+		t.Fatal("still running")
+	}
 }

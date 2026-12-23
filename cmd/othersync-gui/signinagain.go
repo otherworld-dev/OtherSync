@@ -22,9 +22,7 @@ import (
 
 	"github.com/otherworld-dev/othersync/internal/account"
 	"github.com/otherworld-dev/othersync/internal/config"
-	"github.com/otherworld-dev/othersync/internal/notify"
 	"github.com/otherworld-dev/othersync/internal/transport"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // SignInTargetDTO is the account the sign-in window asks to sign in again.
@@ -199,8 +197,7 @@ func (a *App) fallbackAccount() (account.Account, bool) {
 		return account.Account{}, false
 	}
 	return pickFallback(st.Accounts, a.isAuthLost, func(id string) bool {
-		_, err := account.LoadSecret(id)
-		return err == nil
+		return a.steps().hasSecret(id)
 	})
 }
 
@@ -210,37 +207,6 @@ func defaultAccount() (account.Account, bool) {
 		return account.Account{}, false
 	}
 	return st.Default()
-}
-
-// carryOnWith shows next in place of lost, the shown account whose sign-in was
-// turned down, and asks lost to sign in again. Called on the UI thread with
-// the engines already stopped; the restart runs off it, since starting an
-// engine talks to the server.
-func (a *App) carryOnWith(lost, next account.Account) {
-	a.setShowOnSignIn(lost.ID)
-	slog.Warn("shown account can't sign in; showing another", "account", lost.LoginName, "now", next.LoginName)
-	notify.RaiseActionable("Sign in required", lost.Address()+" needs signing in again. Your other accounts carry on syncing.",
-		signInArgs(lost.ID), []notify.ToastButton{{Label: "Sign in", Args: signInArgs(lost.ID)}})
-	a.showLoginFor(lost.ID)
-	go func() {
-		d, err := config.Resolve()
-		if err == nil {
-			err = account.Update(d.AccountsFile(), func(s *account.Store) error { return s.SetDefault(next.ID) })
-		}
-		if err != nil {
-			// Starting now would bind to the account that just failed again.
-			slog.Warn("could not show another account", "err", err)
-			application.InvokeAsync(func() {
-				a.authLost.Store(true)
-				a.setStatus("Sign in again")
-				a.rebuildTrayMenu()
-			})
-			return
-		}
-		a.startLocked(a.ctx)
-		a.emit("account")
-		a.rebuildTrayMenu()
-	}()
 }
 
 // completeSignIn saves a finished browser sign-in and restarts what it
@@ -329,11 +295,11 @@ func (a *App) completeSignIn(creds account.Credentials, want SignInTargetDTO) (a
 func (a *App) restartShown() {
 	a.engineMu.Lock()
 	defer a.engineMu.Unlock()
-	if a.eng != nil {
-		a.disconnectAllOnDemand()
-		a.stopEngine()
-	}
-	a.start(a.ctx)
+	// Even with nothing shown: background accounts may be running, and one of
+	// them may be the account that is shown next.
+	a.disconnectAllOnDemand()
+	a.stopEngine()
+	a.steps().start()
 }
 
 // revokeAppPassword deletes an app password a sign-in produced but OtherSync isn't

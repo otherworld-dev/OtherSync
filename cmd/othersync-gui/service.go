@@ -344,7 +344,7 @@ func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 		// (GitHub #12 testing). It is the auth-lost case: ask for a sign-in.
 		if a.hasConfiguredAccount() {
 			if isSignInRejected(err) {
-				a.afterStart(a.onAuthLost)
+				a.afterStart(func() { a.onAuthLost(nil) })
 				return
 			}
 			a.setStatus("Can't reach your server — retrying")
@@ -358,6 +358,12 @@ func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 		}
 		return
 	}
+	// One engine per account, whatever ran before.
+	if a.eng != nil {
+		a.unmountAccount(a.eng.Account.ID)
+		a.stopShown()
+	}
+	a.stopSecondary(eng.Account.ID)
 	a.eng = eng
 	a.authLost.Store(false)
 	a.clearAuthLost(eng.Account.ID)
@@ -382,7 +388,7 @@ func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 		a.recordAcctStatus(eng.Account.ID, s)
 		a.setStatus(s)
 	})
-	eng.SetAuthLostFunc(a.onAuthLost)
+	eng.SetAuthLostFunc(func() { a.onAuthLost(eng) })
 
 	// Serve per-file sync status to the Explorer overlay shell extension, and let
 	// the engine poke Explorer to refresh an icon when a file's state changes.
@@ -567,7 +573,7 @@ func (a *App) startSecondaries(ctx context.Context) {
 // startSecondary starts one background account, unless it already runs. prev is
 // its engine from a moment ago (nil = none), whose pause it takes over.
 func (a *App) startSecondary(ctx context.Context, d config.Dirs, ac account.Account, prev *agent.Engine) {
-	if a.secondary(ac.ID) != nil {
+	if a.secondary(ac.ID) != nil || ac.ID == a.shownID() {
 		return
 	}
 	// Turned down already: starting it would only send the server another
@@ -602,7 +608,7 @@ func (a *App) startSecondary(ctx context.Context, d config.Dirs, ac account.Acco
 		a.markAuthLost(id)
 		notify.RaiseActionable("Sign in required", eng.Account.Address()+" needs signing in again.",
 			signInArgs(id), []notify.ToastButton{{Label: "Sign in", Args: signInArgs(id)}})
-		a.stopSecondary(id)
+		go a.dropTurnedDown(id, eng)
 	})
 	eng.SetConflictPolicy(conflictPolicy(""))
 	if s, serr := d.LoadSettings(); serr == nil {
@@ -634,6 +640,17 @@ func (a *App) startSecondary(ctx context.Context, d config.Dirs, ac account.Acco
 	go func() {
 		_ = eng.Run(runCtx, toAgentPairs(pairs), func(agent.Pair, transfer.Stats) {})
 	}()
+}
+
+// dropTurnedDown stops a background account whose sign-in was turned down, once
+// whatever is being restarted or switched is done with it. Not if it has been
+// started again since: that engine finds out for itself.
+func (a *App) dropTurnedDown(id string, eng *agent.Engine) {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if se := a.secondary(id); se != nil && se.eng == eng {
+		a.stopSecondary(id)
+	}
 }
 
 // mountSecondaryOnDemand mounts a background account's whole-account virtual
@@ -5732,25 +5749,68 @@ func (a *App) clearSyncData(d config.Dirs, accountID string) {
 // a background account losing its sign-in only ever stopped itself. Before
 // GitHub #20 this stopped every account and the app read as signed out until
 // the one account signed in again.
-func (a *App) onAuthLost() {
-	application.InvokeAsync(func() {
-		lost, _ := defaultAccount()
-		a.disconnectAllOnDemand()
-		a.stopEngine()
-		if lost.ID != "" {
-			a.markAuthLost(lost.ID)
-			if next, ok := a.fallbackAccount(); ok {
-				a.carryOnWith(lost, next)
-				return
-			}
-		}
-		a.authLost.Store(true) // before the status event: the flyout re-checks NeedsLogin on it
+//
+// eng is the engine that was turned down, nil when one couldn't start for it.
+// Called on that engine's own goroutine or with engineMu held, so the work is
+// done on another: it waits for whatever is being restarted or switched, then
+// looks again. Stopping things in the middle of another account's switch left
+// two engines on one account.
+func (a *App) onAuthLost(eng *agent.Engine) { go a.shownTurnedDown(eng) }
+
+func (a *App) shownTurnedDown(eng *agent.Engine) {
+	lost, next, ok := a.replaceShown(eng)
+	if !ok {
+		return
+	}
+	if next.ID != "" {
+		slog.Warn("shown account can't sign in; showing another", "account", lost.LoginName, "now", next.LoginName)
+		notify.RaiseActionable("Sign in required", lost.Address()+" needs signing in again. Your other accounts carry on syncing.",
+			signInArgs(lost.ID), []notify.ToastButton{{Label: "Sign in", Args: signInArgs(lost.ID)}})
+		a.emit("account")
+	} else {
 		a.setStatus("Sign in again")
-		a.rebuildTrayMenu()
 		notify.RaiseActionable("Sign in required", brand.Current.Name+" couldn't authenticate — please sign in again.", "action=login",
 			[]notify.ToastButton{{Label: "Sign in", Args: "action=login"}})
-		a.showLoginFor(lost.ID)
-	})
+	}
+	a.rebuildTrayMenu()
+	application.InvokeAsync(func() { a.showLoginFor(lost.ID) })
+}
+
+// replaceShown stops everything because the shown account was turned down, and
+// starts again with another account shown if one can still sign in (next, else
+// zero: nothing runs until a sign-in). ok is false when eng isn't the shown
+// engine any more: the one running now finds out for itself.
+func (a *App) replaceShown(eng *agent.Engine) (lost, next account.Account, ok bool) {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if a.eng != eng || a.closing.Load() {
+		return lost, next, false
+	}
+	if eng != nil {
+		lost = eng.Account
+	} else {
+		lost, _ = defaultAccount()
+	}
+	a.disconnectAllOnDemand()
+	a.stopEngine()
+	if lost.ID != "" {
+		a.markAuthLost(lost.ID)
+		if fallback, found := a.fallbackAccount(); found {
+			d, err := config.Resolve()
+			if err == nil {
+				err = account.Update(d.AccountsFile(), func(s *account.Store) error { return s.SetDefault(fallback.ID) })
+			}
+			if err == nil {
+				a.setShowOnSignIn(lost.ID)
+				a.steps().start()
+				return lost, fallback, true
+			}
+			// Starting now would bind to the account that just failed again.
+			slog.Warn("could not show another account", "err", err)
+		}
+	}
+	a.authLost.Store(true) // before the status event: the flyout re-checks NeedsLogin on it
+	return lost, next, true
 }
 
 // stopEngine cancels the running engines — primary and secondaries — and
