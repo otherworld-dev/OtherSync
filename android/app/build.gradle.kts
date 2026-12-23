@@ -15,9 +15,10 @@
 //    gitignored `keystore.properties` + `upload-keystore.jks` (Google holds the
 //    app signing key). Without them it is unsigned, so CI and other checkouts
 //    still build. The `direct` build never uses the upload key.
-//  * Minification is off for the prototype: R8 plus a JNI boundary needs keep
-//    rules we are not writing yet (see proguard-rules.pro for the ones we would
-//    need when minification is switched on).
+//  * Release builds go through R8 (code and resources). The Go core finds its
+//    Java classes by name at run time, so a missing keep rule builds fine and
+//    then crashes on a phone: after touching proguard-rules.pro, the bindings
+//    or the workers, run a release build, not just a debug one.
 //  * The dependency list below is the complete, pinned set from the
 //    implementation contract — do not add to it, apart from the Play Billing Library on playImplementation.
 
@@ -73,8 +74,8 @@ android {
             isMinifyEnabled = false
         }
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             // Puts the native symbols in the bundle, so Play can show readable
             // crash reports from the Go core.
             ndk {
