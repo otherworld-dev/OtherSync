@@ -61,6 +61,12 @@ type Executor struct {
 	// Unsent are paths the caller left out of the plan although they still have
 	// to be sent (blocked, held, or with the long-transfer lane).
 	Unsent []string
+	// Keep are paths in relocated folders that no folder deletion may take
+	// along: what isn't synced, or isn't known here.
+	Keep []string
+	// Skipped are the server deletions a run left out. They are unfinished: the
+	// folders around them must be listed again.
+	Skipped []string
 
 	folded map[string][]string // Remote's paths by lower case (otherCapitals)
 
@@ -261,11 +267,30 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 	if err != nil {
 		return stats, err
 	}
-	unmoved = append(unmoved, same...)
+	needed := newPathSet(append(unmoved, same...))
+	inUse := newPathSet(append(stillInUse(actions), e.Unsent...))
+	keep := newPathSet(e.Keep)
 	for _, a := range deletes {
-		if a.Kind == engine.ActDeleteRemote && overlapsAny(a.Path, unmoved) {
-			slog.Warn("keeping the server's old copy: its new place has not been accepted yet", "path", a.Path)
-			continue // its row stays, so a later pass plans it again
+		if a.Kind == engine.ActDeleteRemote {
+			switch {
+			case needed.overlaps(a.Path):
+				slog.Warn("keeping the server's old copy: its new place has not been accepted yet", "path", a.Path)
+				e.Skipped = append(e.Skipped, a.Path)
+				continue // its row stays, so a later pass plans it again
+			case inUse.above[a.Path]:
+				slog.Info("not deleting a folder yet: something in it still syncs", "path", a.Path)
+				e.Skipped = append(e.Skipped, a.Path)
+				continue
+			case keep.overlaps(a.Path):
+				// Without its row the folder counts as the server's again, and
+				// comes back here empty, holding what isn't synced.
+				slog.Info("keeping a folder on the server: it holds something that isn't synced", "path", a.Path)
+				e.Skipped = append(e.Skipped, a.Path)
+				if err := e.deleteBaseline(a.Path); err != nil {
+					return stats, err
+				}
+				continue
+			}
 		}
 		if a.Kind == engine.ActDeleteLocal && e.otherCapitals(a.Path) {
 			slog.Warn("not deleting: the server has it under other capitals, and here the two names are one item", "path", a.Path)
@@ -385,15 +410,56 @@ func (e *Executor) otherCapitals(rel string) bool {
 	return false
 }
 
-// overlapsAny reports whether deleting p would take one of paths with it, or p
-// is inside one of them.
-func overlapsAny(p string, paths []string) bool {
-	for _, q := range paths {
-		if p == q || strings.HasPrefix(q, p+"/") || strings.HasPrefix(p, q+"/") {
+// stillInUse lists where a plan puts or settles something. A folder around one of
+// these is not deleted in the same pass, or the deletion takes it along.
+func stillInUse(actions []engine.Action) []string {
+	var out []string
+	for _, a := range actions {
+		switch a.Kind {
+		case engine.ActDownload, engine.ActUpload, engine.ActConflict, engine.ActCreateLocalDir, engine.ActCreateRemoteDir:
+			out = append(out, a.Path)
+		case engine.ActMoveLocal, engine.ActMoveRemote:
+			out = append(out, a.Dest)
+		}
+	}
+	return out
+}
+
+// pathSet answers whether a path is, holds or is inside one of a set of paths,
+// at the cost of the path's depth.
+type pathSet struct{ in, above map[string]bool }
+
+func newPathSet(paths []string) pathSet {
+	s := pathSet{make(map[string]bool, len(paths)), make(map[string]bool)}
+	for _, p := range paths {
+		s.in[p] = true
+		for d := parentOf(p); d != "" && !s.above[d]; d = parentOf(d) {
+			s.above[d] = true
+		}
+	}
+	return s
+}
+
+func (s pathSet) overlaps(p string) bool {
+	if len(s.in) == 0 {
+		return false
+	}
+	if s.above[p] {
+		return true
+	}
+	for ; p != ""; p = parentOf(p) {
+		if s.in[p] {
 			return true
 		}
 	}
 	return false
+}
+
+func parentOf(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[:i]
+	}
+	return ""
 }
 
 // runTransfers downloads/uploads with a bounded worker pool.

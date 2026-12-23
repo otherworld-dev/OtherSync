@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -182,5 +183,85 @@ func TestNoDeleteOfWhatTheServerHasInOtherCapitals(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "Doc.txt")); err != nil {
 		t.Error("the file was deleted")
+	}
+}
+
+// A folder is deleted here, but the same plan brings a file in it down, or the
+// caller held one back. Files that are gone still go; the folder waits.
+func TestAFolderStillInUseIsNotDeleted(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		act    []engine.Action
+		unsent []string
+		keep   []string
+		want   string
+		row    bool // the folder's row stays
+	}{
+		{"nothing in it", nil, nil, nil, "Old/gone.txt Old", false},
+		{"a new folder in it", []engine.Action{{Kind: engine.ActCreateLocalDir, Path: "Old/new"}}, nil, nil, "Old/gone.txt", true},
+		{"held back by the caller", nil, []string{"Old/x.txt"}, nil, "Old/gone.txt", true},
+		{"not synced", nil, nil, []string{"Old/private"}, "Old/gone.txt", false},
+		{"another folder", []engine.Action{{Kind: engine.ActCreateLocalDir, Path: "Older"}}, []string{"Older/x"}, []string{"O"}, "Old/gone.txt Old", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deleted []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					deleted = append(deleted, r.URL.Path[strings.Index(r.URL.Path, "/files/u/")+len("/files/u/"):])
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer srv.Close()
+			st, err := state.Open(filepath.Join(t.TempDir(), "state.db"), "acct", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if err := st.UpsertBaselineBatch("P", []engine.BaselineState{{Path: "Old", IsDir: true}, {Path: "Old/gone.txt"}}); err != nil {
+				t.Fatal(err)
+			}
+			e := &Executor{Client: transport.New(srv.URL, "u", "p"), State: st, PairKey: "P", LocalRoot: t.TempDir(), Workers: 1, Unsent: tc.unsent, Keep: tc.keep}
+			acts := append([]engine.Action{{Kind: engine.ActDeleteRemote, Path: "Old"}, {Kind: engine.ActDeleteRemote, Path: "Old/gone.txt"}}, tc.act...)
+			if _, err := e.Run(context.Background(), acts); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(deleted, " "); got != tc.want {
+				t.Errorf("deleted %q, want %q", got, tc.want)
+			}
+			rows, _ := st.LoadBaselinePaths("P", []string{"Old"})
+			if _, ok := rows["Old"]; ok != tc.row {
+				t.Errorf("row there: %v", ok)
+			}
+			if skipped := len(e.Skipped) > 0; skipped != (tc.want == "Old/gone.txt") {
+				t.Errorf("skipped %v", e.Skipped)
+			}
+		})
+	}
+}
+
+// Every file of a big folder can be waiting. Asking about each must not go
+// through all of them.
+func TestPathSet(t *testing.T) {
+	var paths []string
+	for i := 0; i < 100000; i++ {
+		paths = append(paths, "a/b/"+strconv.Itoa(i%300)+"/"+strconv.Itoa(i))
+	}
+	start := time.Now()
+	s := newPathSet(paths)
+	for _, p := range paths {
+		if !s.overlaps(p) {
+			t.Fatal(p)
+		}
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+	for p, want := range map[string]bool{"a": true, "a/b": true, "a/b/1": true, "a/b/1/1/deep": true, "a/bc": false, "a/b/1/x": false, "b": false} {
+		if s.overlaps(p) != want {
+			t.Errorf("%s: %v", p, !want)
+		}
+	}
+	if newPathSet(nil).overlaps("a") {
+		t.Error("nothing overlaps an empty set")
 	}
 }

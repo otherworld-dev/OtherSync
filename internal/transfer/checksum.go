@@ -73,6 +73,9 @@ func (h *hashReader) Read(p []byte) (int, error) {
 // rename detector's local-hash callback in the CLI.
 func SHA1File(path string) (string, error) { return sha1File(path) }
 
+// SHA1FileCtx is SHA1File that stops when ctx is done.
+func SHA1FileCtx(ctx context.Context, path string) (string, error) { return sha1FileCtx(ctx, path) }
+
 // ocChecksum formats a SHA1 hex digest as an OC-Checksum header value.
 func ocChecksum(sha1hex string) string {
 	if sha1hex == "" {
