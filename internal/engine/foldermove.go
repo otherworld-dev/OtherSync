@@ -186,7 +186,7 @@ func RemapFolder(base map[string]BaselineState, remote map[string]RemoteState, f
 		if p == from || strings.HasPrefix(p, from+"/") {
 			delete(base, p)
 			b.Path = to + p[len(from):]
-			if p == from {
+			if p == from && b.IsDir {
 				b.RemoteETag = ""
 			}
 			base[b.Path] = b

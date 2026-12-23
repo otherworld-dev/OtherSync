@@ -889,6 +889,157 @@ func TestTheOtherComputerSeesARename(t *testing.T) {
 	}
 }
 
+// newCapitals renames Big to BIG on the server alone, as the web page does.
+func (r *moveRig) newCapitals(n int) {
+	for _, d := range []string{"Big", "Big/sub"} {
+		node, _ := r.f.node(d)
+		r.f.delNode(d)
+		r.f.setNode("BIG"+d[3:], node)
+	}
+	for i := 0; i < n; i++ {
+		node, _ := r.f.node(bigFile("Big", i))
+		r.f.delNode(bigFile("Big", i))
+		r.f.setNode(bigFile("BIG", i), node)
+	}
+	r.f.setNode("", davNode{isDir: true, etag: "e-root2", fileid: "0"})
+}
+
+func (r *moveRig) onePass(kind string) {
+	r.t.Helper()
+	switch kind {
+	case "poll":
+		if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
+			r.t.Fatal(err)
+		}
+	case "scoped":
+		if _, err := r.e.SyncScope(context.Background(), r.p, ""); err != nil {
+			r.t.Fatal(err)
+		}
+	default:
+		r.full()
+	}
+}
+
+func dirNames(t *testing.T, dir string) string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, n := range ents {
+		names = append(names, n.Name())
+	}
+	return strings.Join(names, " ")
+}
+
+// Only the capitals change on the server. Windows has the same folder under both
+// names, so taking the old one for gone deleted the files, and then the server's.
+func TestTheOtherComputerSeesNewCapitals(t *testing.T) {
+	const n = 40
+	for _, pass := range []string{"poll", "full", "scoped"} {
+		t.Run(pass, func(t *testing.T) {
+			r := newMoveRig(t, n, nil)
+			r.newCapitals(n)
+			// One file is edited here, another there, and one is new there.
+			writeLocal(t, r.p.LocalDir, bigFile("Big", 0), "edited here")
+			r.f.setNode(bigFile("BIG", 2), davNode{etag: "e-new", body: "edited there", fileid: "b2"})
+			r.f.setNode("BIG/extra.txt", davNode{etag: "e-x", body: "extra", fileid: "x"})
+			r.onePass(pass)
+			r.full()
+			r.full()
+			for i := 0; i < n; i++ {
+				want := map[int]string{0: "edited here", 2: "edited there"}[i]
+				if want == "" {
+					want = fmt.Sprint("big ", i)
+				}
+				if b, err := os.ReadFile(r.abs(bigFile("BIG", i))); err != nil || string(b) != want {
+					t.Fatalf("%s here: %q, %v", bigFile("BIG", i), b, err)
+				}
+				if node, _ := r.f.node(bigFile("BIG", i)); node.body != want {
+					t.Fatalf("%s on the server: %q", bigFile("BIG", i), node.body)
+				}
+			}
+			if b, _ := os.ReadFile(r.abs("BIG/extra.txt")); string(b) != "extra" {
+				t.Errorf("the new file here: %q", b)
+			}
+			if d := r.f.deletePaths(); len(d) > 0 {
+				t.Errorf("deleted on the server: %v", d)
+			}
+			if got := dirNames(t, r.p.LocalDir); got != "BIG Other" {
+				t.Errorf("folders here: %s", got)
+			}
+			r.wantSettled()
+		})
+	}
+}
+
+// The same for a file.
+func TestTheOtherComputerSeesAFilesNewCapitals(t *testing.T) {
+	for _, pass := range []string{"poll", "full"} {
+		t.Run(pass, func(t *testing.T) {
+			r := newMoveRig(t, 4, nil)
+			node, _ := r.f.node("Other/o001.txt")
+			r.f.delNode("Other/o001.txt")
+			r.f.setNode("Other/O001.TXT", node)
+			r.f.setNode("Other", davNode{isDir: true, etag: "e-other2", fileid: "d3"})
+			r.f.setNode("", davNode{isDir: true, etag: "e-root2", fileid: "0"})
+			r.onePass(pass)
+			r.full()
+			if b, err := os.ReadFile(r.abs("Other/O001.TXT")); err != nil || string(b) != "other 1" {
+				t.Fatalf("here: %q, %v", b, err)
+			}
+			if got := dirNames(t, r.abs("Other")); !strings.Contains(got, "O001.TXT") {
+				t.Errorf("still the old name here: %s", got)
+			}
+			if _, ok := r.f.node("Other/O001.TXT"); !ok {
+				t.Error("gone from the server")
+			}
+			r.wantNoTraffic()
+			r.wantSettled()
+		})
+	}
+}
+
+// A program has a file in it open, so Windows won't rename the folder yet.
+func TestNewCapitalsWaitForAnOpenFile(t *testing.T) {
+	const n = 40
+	r := newMoveRig(t, n, map[string]davNode{"Other/Deep": {isDir: true, etag: "e-deep", fileid: "dd"}})
+	open, err := os.Open(r.abs(bigFile("Big", 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+	if os.Rename(r.abs("Big"), r.abs("Big2")) == nil {
+		_ = os.Rename(r.abs("Big2"), r.abs("Big"))
+		t.Skip("this system renames a folder with an open file")
+	}
+	r.newCapitals(n)
+	writeLocal(t, r.p.LocalDir, "Other/new.txt", "unrelated")
+	r.onePass("poll")
+	r.full()
+	r.onePass("poll")
+	if r.f.putBody("Other/new.txt") != "unrelated" {
+		t.Error("an unrelated file waited")
+	}
+	for i := 0; i < n; i++ {
+		if _, err := os.Stat(r.abs(bigFile("Big", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.wantTree("BIG", "Big", n)
+	open.Close()
+	r.onePass("poll")
+	if got := dirNames(t, r.p.LocalDir); got != "BIG Other" {
+		t.Errorf("folders here: %s", got)
+	}
+	if h := r.e.folderHoldsFor(r.pk); len(h) > 0 {
+		t.Errorf("still held: %+v", h)
+	}
+	r.wantTree("BIG", "Big", n)
+	r.wantSettled()
+}
+
 func TestDropHeldFoldersLeavesTheRest(t *testing.T) {
 	e := &Engine{}
 	e.setFolderHold("k", "a", folderHold{kind: holdRetry, to: "b"})
@@ -900,11 +1051,123 @@ func TestDropHeldFoldersLeavesTheRest(t *testing.T) {
 		{Kind: engine.ActUpload, Path: "bb"},
 		{Kind: engine.ActDeleteRemote, Path: "gone"},
 	}
-	got := e.dropHeldFolders("k", acts)
+	got := e.dropHeldFolders("k", acts, true)
 	if len(got) != 2 || got[0].Path != "bb" || got[1].Path != "gone" {
 		t.Errorf("kept %+v", got)
 	}
-	if got := e.dropHeldFolders("other pair", acts); len(got) != len(acts) {
+	if got := e.dropHeldFolders("other pair", acts, false); len(got) != len(acts) {
 		t.Errorf("another pair's plan was cut to %+v", got)
+	}
+}
+
+// The folder a held one was in goes too. Deleting it on the server would take
+// the held folder's only copy there along with it.
+func TestTheFolderAroundAHeldOneIsNotDeleted(t *testing.T) {
+	for _, pass := range []string{"quick", "full"} {
+		t.Run(pass, func(t *testing.T) {
+			r := newMoveRig(t, 60, nil)
+			r.f.onMOVE = func(string, string) (int, bool) { return 423, false }
+			r.rename("Big/sub", "Moved")
+			r.quick("Big/sub", "Moved")
+			if err := os.RemoveAll(r.abs("Big")); err != nil {
+				t.Fatal(err)
+			}
+			if pass == "quick" {
+				r.quick("Big")
+			} else {
+				r.full()
+			}
+			if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
+				t.Fatal(err)
+			}
+			for i := 1; i < 60; i += 2 {
+				if _, ok := r.f.node(bigFile("Big", i)); !ok {
+					t.Fatalf("%s was deleted before its move was settled", bigFile("Big", i))
+				}
+			}
+			// The move goes through, and the deletion right after it.
+			r.f.onMOVE = nil
+			r.expire("Big/sub")
+			r.quick("Big/sub", "Moved")
+			r.wantMoves("Big/sub -> Moved")
+			if _, ok := r.f.node("Big"); ok {
+				t.Error("the folder around it is still on the server")
+			}
+			if got := r.f.putPaths(); len(got) > 0 {
+				t.Errorf("uploaded %v", got)
+			}
+			r.wantSettled()
+		})
+	}
+}
+
+// A file whose new place holds a different one waits for the user. Until then
+// the server's old copy is the only one it has, after a restart too.
+func TestAConflictInTheNewPlaceKeepsTheOldCopy(t *testing.T) {
+	r := newMoveRig(t, 60, nil)
+	r.e.SetConflictPolicy(transfer.PolicyAsk)
+	r.rename("Big", "Dest")
+	r.f.setNode("Dest", davNode{isDir: true, etag: "e-dest", fileid: "z"})
+	r.f.setNode(bigFile("Dest", 0), davNode{etag: "e-t", body: "theirs, and different", fileid: "t"})
+	r.f.setNode("", davNode{isDir: true, etag: "e-root2", fileid: "0"})
+	kept := func(when string) {
+		t.Helper()
+		if node, ok := r.f.node(bigFile("Big", 0)); !ok || node.body != "big 0" {
+			t.Fatalf("%s: the old copy is gone though its conflict still waits", when)
+		}
+		if node, _ := r.f.node(bigFile("Dest", 0)); node.body != "theirs, and different" {
+			t.Fatalf("%s: their file was replaced by %q", when, node.body)
+		}
+	}
+	r.quick("Big", "Dest")
+	kept("first pass")
+	r.quick("Big")
+	kept("the old place alone")
+	if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
+		t.Fatal(err)
+	}
+	r.full()
+	kept("later passes")
+	r.e.folderMu.Lock()
+	r.e.folderHolds = nil // a new process
+	r.e.folderMu.Unlock()
+	r.e.setConflicts(r.p, nil)
+	r.full()
+	kept("after a restart")
+	r.full()
+	kept("and the pass after that")
+
+	r.e.SetConflictPolicy(transfer.PolicyAuto)
+	r.full()
+	r.full()
+	if _, ok := r.f.node("Big"); ok {
+		t.Error("the old folder is still there with the conflict settled")
+	}
+	r.wantSettled()
+}
+
+// While a folder goes file by file, a pass over a few paths doesn't know which
+// of its files are still to be sent. It must not delete their old copies.
+func TestAQuickPassKeepsWhatIsStillToBeSent(t *testing.T) {
+	r := newMoveRig(t, 60, map[string]davNode{"RO": {isDir: true, etag: "e-ro", fileid: "ro"}})
+	refuse := func(rel string) int {
+		if relUnder(rel, "RO") {
+			return 403
+		}
+		return 0
+	}
+	r.f.onMOVE = func(_, to string) (int, bool) { return refuse(to), false }
+	r.f.failPUT, r.f.failMK = refuse, refuse
+	r.rename("Big", "RO/Big")
+	r.quick("Big", "RO/Big")
+	r.quick(bigFile("Big", 0), bigFile("Big", 1))
+	r.f.setNode(bigFile("Big", 2), davNode{etag: "e-b2", body: "big 2", fileid: "b2"})
+	r.f.setNode("Big", davNode{isDir: true, etag: "e-big2", fileid: "d1"})
+	r.f.setNode("", davNode{isDir: true, etag: "e-root2", fileid: "0"})
+	if _, err := r.e.syncRemoteDelta(context.Background(), r.p); err != nil {
+		t.Fatal(err)
+	}
+	if d := r.f.deletePaths(); len(d) > 0 {
+		t.Errorf("deleted %v", d)
 	}
 }

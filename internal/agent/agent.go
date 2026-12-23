@@ -3320,6 +3320,13 @@ func (e *Engine) computePlan(ctx context.Context, st *state.Store, p Pair, moves
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		if renamed, err := e.takeServerCapitals(st, &p, base, remote, local); err != nil {
+			return nil, nil, nil, err
+		} else if renamed {
+			ig = e.ignoreFor(p) // an exclude may have been renamed with it
+			ig.FilterLocal(local)
+			ig.FilterRemote(remote)
+		}
 	}
 
 	e.scanPhase("Comparing changes…")
@@ -3342,7 +3349,7 @@ func (e *Engine) computePlan(ctx context.Context, st *state.Store, p Pair, moves
 	}
 	if moves != nil {
 		// Before the matching below, which would hash a held folder's files.
-		actions = e.dropHeldFolders(pk, actions)
+		actions = e.dropHeldFolders(pk, actions, true)
 	}
 	return engine.CoalesceRenames(actions, base, remote, local, hashLocal), remote, base, nil
 }
@@ -3389,6 +3396,10 @@ func (e *Engine) computePlanScoped(ctx context.Context, st *state.Store, p Pair,
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("local scan: %w", err)
 	}
+	if _, err := e.takeServerCapitals(st, &p, base, remote, local); err != nil {
+		return nil, nil, nil, err
+	}
+	ig = e.ignoreFor(p)
 	ig.FilterLocal(local)
 	ig.FilterRemote(remote)
 
@@ -4623,7 +4634,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	}
 	// A folder whose move or deletion isn't settled yet is left alone by every
 	// pass until it is (foldermove.go).
-	actions = e.dropHeldFolders(PairKey(p.LocalDir, p.RemoteRoot), actions)
+	actions = e.dropHeldFolders(PairKey(p.LocalDir, p.RemoteRoot), actions, fullScan)
 
 	// Filter out files the server forbids (flagged for the UI) and files the user
 	// blacklisted (dropped silently).
@@ -4632,7 +4643,14 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		abs := filepath.Join(p.LocalDir, filepath.FromSlash(rel))
 		return blset[config.PathKey(abs)]
 	}
-	actions, blocked := engine.FilterBlocked(actions, e.forbidden.Load(), e.escaper.Load(), blacklisted)
+	var ignored []string // sent nowhere: the user blacklisted them
+	actions, blocked := engine.FilterBlocked(actions, e.forbidden.Load(), e.escaper.Load(), func(rel string) bool {
+		if !blacklisted(rel) {
+			return false
+		}
+		ignored = append(ignored, rel)
+		return true
+	})
 	// A full reconcile is authoritative (replace the list); a scoped/delta sync only
 	// saw a few paths, so it merges its finds in without clearing the rest.
 	if fullScan {
@@ -4881,7 +4899,14 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 
 	e.status("Syncing…")
 	// Not in the plan although the server still needs them (transfer.Executor.Unsent).
-	unsent := append(append([]string(nil), heldUploads...), laneHeld...)
+	unsent := append(append(append(append([]string(nil), heldUploads...), laneHeld...), skippedDamaged...), ignored...)
+	e.conflictMu.Lock()
+	for _, c := range e.conflicts[p.LocalDir] {
+		if c.RemoteRoot == p.RemoteRoot {
+			unsent = append(unsent, c.Path) // still waiting for the user
+		}
+	}
+	e.conflictMu.Unlock()
 	for _, b := range blocked {
 		unsent = append(unsent, b.Path)
 	}
@@ -4997,6 +5022,9 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 // Local-change-driven syncs use it so a single edit re-scans just its branch
 // instead of the whole tree. scope == "" is equivalent to SyncOnce.
 func (e *Engine) SyncScope(ctx context.Context, p Pair, scope string) (transfer.Stats, error) {
+	if strings.Trim(scope, "/") == "" {
+		return e.SyncOnce(ctx, p)
+	}
 	if e.Paused() {
 		return transfer.Stats{}, nil
 	}
@@ -5325,6 +5353,12 @@ func (e *Engine) syncRemoteDelta(ctx context.Context, p Pair) (transfer.Stats, e
 	}
 	remoteScan := time.Since(tScan)
 	tDelta := time.Now()
+	if renamed, err := e.takeServerCapitals(st, &p, base, remote, nil); err != nil {
+		return transfer.Stats{}, err
+	} else if renamed {
+		ig = e.ignoreFor(p) // an exclude may have been renamed with it
+		ig.FilterRemote(remote)
+	}
 
 	// Restrict to paths whose server state diverged from the baseline: new,
 	// content-changed (etag), type-changed, or removed on the server. Everything

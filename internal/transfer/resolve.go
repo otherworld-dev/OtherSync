@@ -438,6 +438,7 @@ func (e *Executor) resolveTypeConflict(rel string) error {
 	if _, err := SetAsideAsConflict(e.LocalRoot, rel); err != nil {
 		return err
 	}
+	e.markUnsent(rel) // the aside copy goes up with the next pass
 	return e.deleteBaseline(rel)
 }
 

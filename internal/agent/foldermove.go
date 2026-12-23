@@ -146,10 +146,18 @@ func (e *Engine) folderStatus() string {
 
 // dropHeldFolders takes everything in a held folder, old place and new, out of
 // a plan. Every pass comes through here, so neither a push nor a poll can send
-// the deletion early, or fetch the folder back. All other actions stay.
-func (e *Engine) dropHeldFolders(pk string, actions []engine.Action) []engine.Action {
-	var held []string
+// the deletion early, or fetch the folder back. Nor does a folder around one
+// go: deleting or moving that takes the held one with it. All other actions stay.
+//
+// Of a folder that goes file by file (refused), only a pass over the whole tree
+// (full) may delete the server's old copies. The others don't know which of its
+// files are still to be sent.
+func (e *Engine) dropHeldFolders(pk string, actions []engine.Action, full bool) []engine.Action {
+	var held, refused []string
 	for from, h := range e.folderHoldsFor(pk) {
+		if h.kind == holdRefused && !full {
+			refused = append(refused, from)
+		}
 		if h.holds() {
 			held = append(held, from)
 			if h.to != "" {
@@ -157,7 +165,7 @@ func (e *Engine) dropHeldFolders(pk string, actions []engine.Action) []engine.Ac
 			}
 		}
 	}
-	if len(held) == 0 {
+	if len(held)+len(refused) == 0 {
 		return actions
 	}
 	in := func(p string) bool {
@@ -168,9 +176,27 @@ func (e *Engine) dropHeldFolders(pk string, actions []engine.Action) []engine.Ac
 		}
 		return false
 	}
+	around := func(a engine.Action) bool {
+		if a.Kind == engine.ActDeleteRemote {
+			for _, d := range refused {
+				if relUnder(a.Path, d) || relUnder(d, a.Path) {
+					return true
+				}
+			}
+		}
+		switch a.Kind {
+		case engine.ActDeleteRemote, engine.ActDeleteLocal, engine.ActMoveRemote, engine.ActMoveLocal:
+			for _, d := range held {
+				if relUnder(d, a.Path) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	kept := make([]engine.Action, 0, len(actions))
 	for _, a := range actions {
-		if in(a.Path) || (a.Dest != "" && in(a.Dest)) {
+		if in(a.Path) || (a.Dest != "" && in(a.Dest)) || around(a) {
 			continue
 		}
 		kept = append(kept, a)
@@ -263,7 +289,7 @@ func (e *Engine) moveFolders(ctx context.Context, st *state.Store, p *Pair, base
 				}
 				if e.waitForFolder(p, pk, m, h, known, watched) {
 					settled[m.From], _ = e.folderHold(pk, m.From)
-				} else if m.To != "" {
+				} else if m.To != "" || e.parentGone(p.LocalDir, m.From) {
 					out.full = true
 				}
 				continue
@@ -302,6 +328,7 @@ func (e *Engine) moveFolders(ctx context.Context, st *state.Store, p *Pair, base
 					ig := e.ignoreFor(*p) // the excludes may have moved with it
 					ig.FilterLocal(local)
 					out.moved[m.From] = m.To
+					out.full = out.full || e.parentGone(p.LocalDir, m.From)
 					settled[m.To] = folderHold{kind: holdReleased}
 					round = true
 					continue
@@ -342,6 +369,18 @@ func (e *Engine) moveFolders(ctx context.Context, st *state.Store, p *Pair, base
 		}
 	}
 	return out, nil
+}
+
+// parentGone reports whether the folder rel was in is gone too. Its deletion was
+// left out of every plan while rel was held (dropHeldFolders), and only a full
+// pass plans it again.
+func (e *Engine) parentGone(root, rel string) bool {
+	d := dirParent(rel)
+	if d == "" {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(d)))
+	return os.IsNotExist(err)
 }
 
 // forgetSettledFolders drops the holds of folders that are back on disk or that

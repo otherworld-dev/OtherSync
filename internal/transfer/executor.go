@@ -62,6 +62,8 @@ type Executor struct {
 	// to be sent (blocked, held, or with the long-transfer lane).
 	Unsent []string
 
+	folded map[string][]string // Remote's paths by lower case (otherCapitals)
+
 	mu sync.Mutex // guards State writes, stats and Unsent from transfer goroutines
 }
 
@@ -193,6 +195,7 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 		if e.Policy == PolicyAsk || e.Policy == PolicyNewest {
 			info, merged, err := e.classifyConflict(ctx, a)
 			if err != nil {
+				e.markUnsent(a.Path)
 				e.report(a, err)
 				var inUse *InUseError
 				if errors.As(err, &inUse) {
@@ -209,13 +212,20 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 			}
 			if e.Policy == PolicyAsk {
 				e.Pending = append(e.Pending, info) // defer to the user
+				e.markUnsent(a.Path)
 				continue
 			}
 			// PolicyNewest: auto-resolve an edited file to its newer side; for
 			// delete/type conflicts fall back to the safe keep-both path.
+			// The same when the server's would win in a relocated folder: two files
+			// that met under one name, where the older one has no other copy.
+			c := ChoiceKeepBoth
 			if info.Kind == "edited" {
-				c := e.newestChoice(ctx, a)
+				c = e.newestChoice(ctx, a)
+			}
+			if c == ChoiceKeepLocal || (c == ChoiceKeepRemote && !e.relocated(a.Path)) {
 				if err := e.ApplyChoice(ctx, a.Path, c); err != nil {
+					e.markUnsent(a.Path)
 					e.report(a, err)
 					slog.Error("keep-newest resolution failed", "path", a.Path, "err", err)
 					stats.Failed++
@@ -229,6 +239,7 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 		outcome, err := e.resolveConflict(ctx, a)
 		e.report(a, err)
 		if err != nil {
+			e.markUnsent(a.Path)
 			slog.Error("conflict resolution failed", "path", a.Path, "err", err)
 			stats.Failed++
 			continue
@@ -246,10 +257,19 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 	// 5. Deletions, children before parents.
 	sortByPathDesc(deletes)
 	unmoved = append(unmoved, e.unsentOldNames()...)
+	same, err := e.unsentElsewhere(deletes)
+	if err != nil {
+		return stats, err
+	}
+	unmoved = append(unmoved, same...)
 	for _, a := range deletes {
 		if a.Kind == engine.ActDeleteRemote && overlapsAny(a.Path, unmoved) {
 			slog.Warn("keeping the server's old copy: its new place has not been accepted yet", "path", a.Path)
 			continue // its row stays, so a later pass plans it again
+		}
+		if a.Kind == engine.ActDeleteLocal && e.otherCapitals(a.Path) {
+			slog.Warn("not deleting: the server has it under other capitals, and here the two names are one item", "path", a.Path)
+			continue
 		}
 		err := e.applyDelete(ctx, a)
 		e.report(a, err)
@@ -275,7 +295,8 @@ func (e *Executor) markUnsent(rel string) {
 }
 
 // unsentOldNames is where the server still holds what this run could not send:
-// each unsent path in a relocated folder under its name in the old one.
+// each unsent path in a relocated folder under its name in the old one. A file
+// set aside as a conflicted copy also counts under the name it had.
 func (e *Executor) unsentOldNames() []string {
 	var out []string
 	for from, to := range e.Relocated {
@@ -284,11 +305,84 @@ func (e *Executor) unsentOldNames() []string {
 			case u == to || strings.HasPrefix(to, u+"/"):
 				out = append(out, from) // the new folder itself, or one above it
 			case strings.HasPrefix(u, to+"/"):
-				out = append(out, from+u[len(to):])
+				out = append(out, from+u[len(to):], from+StripConflictMarkers(u[len(to):]))
 			}
 		}
 	}
 	return out
+}
+
+// relocated reports whether rel is in the new place of a relocated folder.
+func (e *Executor) relocated(rel string) bool {
+	for _, to := range e.Relocated {
+		if strings.HasPrefix(rel, to+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// unsentElsewhere picks the files about to be deleted on the server that look
+// moved to a path this run could not send: the same name, size and modified
+// time. Relocated is not saved, so after a restart this is what still knows
+// that the server's old copy is the only one it has.
+func (e *Executor) unsentElsewhere(deletes []engine.Action) ([]string, error) {
+	type file struct {
+		name  string
+		size  int64
+		mtime int64
+	}
+	unsent := make(map[file]bool)
+	for _, u := range e.Unsent {
+		if fi, err := os.Stat(e.localPath(u)); err == nil && !fi.IsDir() {
+			unsent[file{StripConflictMarkers(path.Base(u)), fi.Size(), fi.ModTime().UnixNano()}] = true
+		}
+	}
+	if len(unsent) == 0 {
+		return nil, nil
+	}
+	var gone []string
+	for _, a := range deletes {
+		if a.Kind == engine.ActDeleteRemote {
+			gone = append(gone, a.Path)
+		}
+	}
+	rows, err := e.State.LoadBaselinePaths(e.PairKey, gone)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for p, b := range rows {
+		if !b.IsDir && unsent[file{StripConflictMarkers(path.Base(p)), b.LocalSize, b.LocalMTimeNanos}] {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// otherCapitals reports whether the server has rel under a name that differs only
+// in capitals and leads to the same item on this disk. Deleting rel would then
+// delete what the server still has.
+func (e *Executor) otherCapitals(rel string) bool {
+	if e.folded == nil {
+		e.folded = make(map[string][]string, len(e.Remote))
+		for p := range e.Remote {
+			e.folded[strings.ToLower(p)] = append(e.folded[strings.ToLower(p)], p)
+		}
+	}
+	fi, err := os.Lstat(e.localPath(rel))
+	if err != nil {
+		return false
+	}
+	for _, p := range e.folded[strings.ToLower(rel)] {
+		if p == rel {
+			continue
+		}
+		if o, err := os.Lstat(e.localPath(p)); err == nil && os.SameFile(fi, o) {
+			return true
+		}
+	}
+	return false
 }
 
 // overlapsAny reports whether deleting p would take one of paths with it, or p
@@ -308,7 +402,10 @@ func (e *Executor) runTransfers(ctx context.Context, transfers []engine.Action, 
 	var wg sync.WaitGroup
 	for _, a := range transfers {
 		if ctx.Err() != nil {
-			break
+			if a.Kind == engine.ActUpload {
+				e.markUnsent(a.Path)
+			}
+			continue // stopped: none of the rest is sent
 		}
 		wg.Add(1)
 		sem <- struct{}{}

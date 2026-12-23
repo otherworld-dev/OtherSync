@@ -919,7 +919,8 @@ func (s *Store) DeleteBaselineUnder(pairKey, prefix string) error {
 // own etag is emptied, so the next scan lists the folder once and picks up
 // anything it held on the server that this PC hadn't seen. One transaction: a
 // folder is never recorded half in each place. Rows already under to are
-// dropped first, as leftovers of something no longer there.
+// dropped first, as leftovers of something no longer there. A single file's row
+// can be renamed too, and keeps its etag.
 func (s *Store) MoveBaselineUnder(pairKey, from, to string) error {
 	from, to = strings.Trim(from, "/"), strings.Trim(to, "/")
 	if from == "" || to == "" || strings.HasPrefix(to+"/", from+"/") || strings.HasPrefix(from+"/", to+"/") {
@@ -942,7 +943,7 @@ func (s *Store) MoveBaselineUnder(pairKey, from, to string) error {
 			[]any{s.accountID, pairKey, to}},
 		{`DELETE FROM baseline WHERE account_id = ? AND pair_key = ? AND path >= ? AND path < ?`,
 			[]any{s.accountID, pairKey, to + "/", to + "0"}},
-		{`UPDATE baseline SET path = ?, remote_etag = '' WHERE account_id = ? AND pair_key = ? AND path = ?`,
+		{`UPDATE baseline SET path = ?, remote_etag = CASE WHEN is_dir THEN '' ELSE remote_etag END WHERE account_id = ? AND pair_key = ? AND path = ?`,
 			[]any{to, s.accountID, pairKey, from}},
 		{`UPDATE baseline SET path = ? || substr(path, length(?) + 1)
 		   WHERE account_id = ? AND pair_key = ? AND path >= ? AND path < ?`,
