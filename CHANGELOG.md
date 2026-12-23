@@ -30,8 +30,11 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   next start.
 - Signing out an account while switching to another one no longer changes which
   account opens at the next start.
-- Updating from inside the app works when the Windows user name has an
-  apostrophe in it, and the update's download address is checked before use.
+- Updating from inside the app works when the Windows user name has an accent or
+  an apostrophe in it. Before, the app closed for the update and didn't come
+  back. The update's download address is also checked before use.
+- An account signed out while it was still starting no longer keeps syncing until
+  the app is restarted.
 
 ## [0.5.0] - 2026-12-02
 
