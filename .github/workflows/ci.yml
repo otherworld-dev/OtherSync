@@ -94,7 +94,7 @@ jobs:
         run: go build -o bin/othersync ./cmd/othersync
 
       # GTK4 + WebKitGTK 6.0, as packaging/linux/README.md says. A build
-      # check only: the Linux GUI still crashes as its windows load.
+      # check only: nothing here starts the GUI.
       - name: GUI dependencies
         run: |
           sudo apt-get update
