@@ -127,6 +127,33 @@ func TestSettleScriptNeverLosesAFile(t *testing.T) {
 	}
 }
 
+// A private file that can't even be read must not cost the real one of the same
+// name: it used to be deleted to make room before the move was tried.
+func TestSettleScriptKeepsTheRealFileWhenThePrivateOneIsLocked(t *testing.T) {
+	root := t.TempDir()
+	real, private := filepath.Join(root, "real"), filepath.Join(root, "private")
+	for dir, body := range map[string]string{real: "old", private: "new"} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "Notes.lnk"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, _ := windows.UTF16PtrFromString(filepath.Join(private, "Notes.lnk"))
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSettle(t, real, private)
+	_ = windows.CloseHandle(h)
+	for dir, want := range map[string]string{real: "old", private: "new"} {
+		if b, err := os.ReadFile(filepath.Join(dir, "Notes.lnk")); err != nil || string(b) != want {
+			t.Errorf("%s: %q, %v; want %q", filepath.Base(dir), b, err, want)
+		}
+	}
+}
+
 func runSettle(t *testing.T, real, private string) {
 	t.Helper()
 	ps1 := filepath.Join(t.TempDir(), "settle.ps1")

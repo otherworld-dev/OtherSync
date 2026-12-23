@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -349,6 +350,11 @@ func (a *App) openAppWindow(id string) {
 	}()
 }
 
+// errShortcutLater is createAppShortcut's answer when the shortcut was written
+// but Start can't see it yet: the real folder couldn't be made. The next start
+// moves it over (settleStrandedShortcuts).
+var errShortcutLater = errors.New("the shortcut isn't in the Start menu yet")
+
 // autoCreateAppShortcut ensures a Start-menu shortcut exists for an app the
 // user has opened as a window (PWA-style "installed" feel; the Pin-apps
 // editor's toggle removes it, which opts the app out of auto-creation). An
@@ -369,7 +375,9 @@ func (a *App) autoCreateAppShortcut(id, name string) {
 	oldName := shortcutFileFor(s, id, name)
 	curName := sanitizeFileName(name) + ".lnk"
 	existed := shortcutExists(oldName)
-	if err := createAppShortcut(id, name, aumidFor(id), a.appIconPath(id)); err != nil {
+	err = createAppShortcut(id, name, aumidFor(id), a.appIconPath(id))
+	later := errors.Is(err, errShortcutLater)
+	if err != nil && !later {
 		slog.Debug("could not auto-create app shortcut", "app", id, "err", err)
 		return
 	}
@@ -384,7 +392,7 @@ func (a *App) autoCreateAppShortcut(id, name string) {
 		}
 		s.AppShortcuts[id] = curName
 	})
-	if !existed {
+	if !existed && !later {
 		notify.Toast(name+" added to the Start menu", "Pin it to the taskbar if you like — remove it via the dock's Pin-apps editor.", "")
 		a.emit("apps")
 	}
@@ -501,7 +509,9 @@ func (a *App) toggleAppShortcut(id string) {
 		return
 	}
 	a.ensureAppIcon(id, true) // shortcut points at the ico — fetch before creating
-	if err := createAppShortcut(id, name, aumidFor(id), a.appIconPath(id)); err != nil {
+	err = createAppShortcut(id, name, aumidFor(id), a.appIconPath(id))
+	later := errors.Is(err, errShortcutLater)
+	if err != nil && !later {
 		notify.Toast(brand.Current.Name, "Couldn't add to the Start menu: "+err.Error(), "")
 		return
 	}
@@ -512,6 +522,11 @@ func (a *App) toggleAppShortcut(id string) {
 		s.AppShortcuts[id] = sanitizeFileName(name) + ".lnk"
 		delete(s.AppShortcutsOptOut, id) // an explicit add re-enables auto-care
 	})
+	if later {
+		notify.Toast(name+" isn't in the Start menu yet", "Windows didn't let "+brand.Current.Name+" reach it. It will try again the next time it starts.", "")
+		a.emit("apps")
+		return
+	}
 	notify.Toast(name+" added to the Start menu", "Launch or pin it like any app — it opens in its own window.", "")
 	a.emit("apps")
 }
