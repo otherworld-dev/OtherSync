@@ -172,7 +172,18 @@ func (p RevertPlan) Run(ctx context.Context, localDir string, progress func(done
 		// A stub holds no content; deleting it cannot lose data. Live sync
 		// restores it from the server as a real file, or, under an ignored
 		// path or outside every sync folder, leaves it on the server only.
-		if err := os.Remove(filepath.Join(localDir, filepath.FromSlash(rel))); err != nil && !os.IsNotExist(err) {
+		// But the scan can be minutes old, and a file opened and edited since
+		// holds content nobody has uploaded: look again right before.
+		full := filepath.Join(localDir, filepath.FromSlash(rel))
+		fi, err := os.Lstat(full)
+		if os.IsNotExist(err) || (err == nil && !(cfIsPlaceholder(fi, filepath.ToSlash(full)) && cfIsDehydrated(fi, full))) {
+			res.Skipped++
+			continue
+		}
+		if err == nil {
+			err = os.Remove(full)
+		}
+		if err != nil && !os.IsNotExist(err) {
 			res.Failed++
 			continue
 		}
