@@ -40,6 +40,8 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   deleted on the server too.
 - A file moved or renamed on this PC is now only moved on the server. Depending on
   the two names, a delete of the old one was sent as well.
+- A file edited while an account was being switched from virtual to live files
+  could be deleted with the edit in it. It is now kept.
 - Right after leaving virtual files, a missing file is always restored rather than
   deleted on the server, even if the app can't read which folders that applies to.
 - Linux: app windows open the app rather than staying on the loading screen, links
