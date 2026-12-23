@@ -32,6 +32,16 @@ var (
 		d, ok := fi.Sys().(*syscall.Win32FileAttributeData)
 		return ok && d.FileAttributes&windowsFileAttributeReparsePoint != 0
 	}
+	// cfIsCloudFile is cfIsPlaceholder for the pass that turns files back and
+	// deletes: of the reparse points only the cloud ones, so never a junction
+	// or a symlink. If the tag can't be read it counts, as something to look at.
+	cfIsCloudFile = func(fi os.FileInfo, full string) bool {
+		if !cfIsPlaceholder(fi, full) {
+			return false
+		}
+		ph, err := cfapi.IsPlaceholder(filepath.FromSlash(full))
+		return ph || err != nil
+	}
 	// cfIsDehydrated reports whether a placeholder is an online-only stub with
 	// no bytes on disk. Attribute-only.
 	cfIsDehydrated = func(fi os.FileInfo, _ string) bool { return cfapi.IsDehydrated(fi) }
@@ -103,8 +113,8 @@ func ScanRevert(localDir string, fate func(rel string) StubFate) (RevertPlan, er
 		if ierr != nil {
 			return nil
 		}
-		if !cfIsPlaceholder(fi, filepath.ToSlash(path)) {
-			return nil // plain file — live mode already understands it
+		if !cfIsCloudFile(fi, filepath.ToSlash(path)) {
+			return nil // plain file (live mode already understands it) or a link
 		}
 		if cfIsDehydrated(fi, path) {
 			f := StubDownloads
@@ -172,7 +182,18 @@ func (p RevertPlan) Run(ctx context.Context, localDir string, progress func(done
 		// A stub holds no content; deleting it cannot lose data. Live sync
 		// restores it from the server as a real file, or, under an ignored
 		// path or outside every sync folder, leaves it on the server only.
-		if err := os.Remove(filepath.Join(localDir, filepath.FromSlash(rel))); err != nil && !os.IsNotExist(err) {
+		// But the scan can be minutes old, and a file opened and edited since
+		// holds content nobody has uploaded: look again right before.
+		full := filepath.Join(localDir, filepath.FromSlash(rel))
+		fi, err := os.Lstat(full)
+		if os.IsNotExist(err) || (err == nil && !(cfIsCloudFile(fi, filepath.ToSlash(full)) && cfIsDehydrated(fi, full))) {
+			res.Skipped++
+			continue
+		}
+		if err == nil {
+			err = os.Remove(full)
+		}
+		if err != nil && !os.IsNotExist(err) {
 			res.Failed++
 			continue
 		}

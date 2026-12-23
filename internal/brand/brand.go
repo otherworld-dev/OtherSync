@@ -104,6 +104,7 @@ func sanitize(b Brand) Brand {
 		b.ServerURL, b.LockServer = "", false
 	}
 	b.ServerURL = strings.TrimRight(b.ServerURL, "/")
+	b.APIBase = strings.TrimRight(b.APIBase, "/") // the updater adds "/releases"
 	return b
 }
 

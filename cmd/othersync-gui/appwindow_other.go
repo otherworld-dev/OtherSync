@@ -30,4 +30,6 @@ func hidePath(p string) {}
 
 func labelShortcutsFolder() {}
 
+func settleStrandedShortcuts() {}
+
 func (a *App) repairAppShortcutIcons() {}

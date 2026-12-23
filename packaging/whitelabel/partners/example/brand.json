@@ -5,7 +5,7 @@
   "website": "https://acme.example",
   "supportEmail": "support@acme.example",
   "feedUrl": "https://downloads.acme.example/nimbo/AcmeCloud.appinstaller",
-  "apiBase": "https://api.github.com/repos/acme/cloud-sync",
+  "apiBase": "https://downloads.acme.example/nimbo",
   "accentHex": "#C0322B",
   "appId": "AcmeCloud"
 }

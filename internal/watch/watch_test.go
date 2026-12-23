@@ -515,25 +515,32 @@ func TestAPushOfOurOwnUploadIsSkipped(t *testing.T) {
 			PushIsOwn: func(context.Context) bool { asked.Add(1); return own.Load() },
 			External:  ext, UserSync: user}, func(context.Context, []string) error { return nil }, make(chan string))
 	}()
-	settle := func() { time.Sleep(100 * time.Millisecond) }
+	// Wait for what should happen, then a moment longer for what shouldn't: a
+	// fixed pause alone failed on a busy PC before the push was even looked at.
+	settle := func(n *atomic.Int32, want int32) {
+		for deadline := time.Now().Add(10 * time.Second); n.Load() < want && time.Now().Before(deadline); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 
 	own.Store(true)
 	ext <- struct{}{}
-	settle()
+	settle(&asked, 1)
 	if pushes.Load() != 0 || asked.Load() != 1 {
 		t.Fatalf("own push: %d rounds, asked %d; want 0 rounds, asked once", pushes.Load(), asked.Load())
 	}
 
 	own.Store(false)
 	ext <- struct{}{}
-	settle()
+	settle(&pushes, 1)
 	if pushes.Load() != 1 {
 		t.Fatalf("someone else's change: %d rounds, want 1", pushes.Load())
 	}
 
 	own.Store(true)
 	user <- struct{}{}
-	settle()
+	settle(&pushes, 2)
 	if pushes.Load() != 2 {
 		t.Fatalf("user sync: %d rounds, want 2", pushes.Load())
 	}

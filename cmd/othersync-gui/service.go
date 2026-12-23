@@ -597,6 +597,14 @@ func (a *App) startSecondaries(ctx context.Context) {
 			pairs = a.prepareLivePairs(eng)
 		}
 		a.addSecondary(id, &secondaryEngine{eng: eng, cancel: cancel})
+		// Building the engine asked the server things, and the account may have
+		// signed out meanwhile. Sign-out removes it from the store and then stops
+		// it here, so looking after registering leaves no gap between the two.
+		if !accountConfigured(d, id) {
+			slog.Info("account signed out while it was starting", "account", ac.LoginName)
+			a.stopSecondary(id)
+			continue
+		}
 		// Its conflicts, can't-sync files and locks count toward "N items
 		// need you": drop the cached counts when they change. Only the
 		// counts: the windows' "conflicts"/"blocked"/... events reload the
@@ -706,6 +714,17 @@ func (a *App) refreshOverlayRoots() {
 		dirs = append(dirs, dir)
 	}
 	a.eng.SetOverlayRoots(dirs)
+}
+
+// accountConfigured reports whether id is still in the accounts file. One that
+// can't be read counts as yes: a passing read error must not stop an account.
+func accountConfigured(d config.Dirs, id string) bool {
+	st, err := account.LoadStore(d.AccountsFile())
+	if err != nil {
+		return true
+	}
+	_, ok := st.Find(id)
+	return ok
 }
 
 // stopSecondary stops one background account engine and its on-demand mounts.
@@ -3231,6 +3250,7 @@ func (a *App) buildTrayMenu() *application.Menu {
 		m.Add("Quit " + brand.Current.Name).OnClick(func(*application.Context) { a.quit("tray menu") })
 		return m
 	}
+	a.addOpenFlyoutItem(m)
 	m.Add("Sync now").OnClick(func(*application.Context) { a.SyncNow() })
 
 	ps := a.PauseInfo()
@@ -4152,6 +4172,11 @@ func (a *App) OpenStatusTab(tab string) {
 	// (Deck #1130); reusing this call needs no new binding.
 	if id, ok := strings.CutPrefix(tab, signInTab); ok {
 		a.showLoginFor(id)
+		return
+	}
+	// So does "needs review", for the account's Settings page (Deck #1224).
+	if id, ok := strings.CutPrefix(tab, reviewTab); ok {
+		a.openSettingsTab(accountTab + id)
 		return
 	}
 	a.openStatus(tab)
@@ -5431,9 +5456,13 @@ func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
 	a.acctMu.Lock()
 	delete(a.acctStatus, id)
 	a.acctMu.Unlock()
-	if err := forgetAccountFiles(d, id, clearData, account.DeleteSecret, a.clearSyncData); err != nil {
+	if err := forgetAccountFiles(d, id, a.shownID(), clearData, account.DeleteSecret, func(ad config.Dirs, acct string) {
+		a.stopSecondary(acct) // started again before it left the store (startSecondaries)
+		a.clearSyncData(ad, acct)
+	}); err != nil {
 		return err.Error()
 	}
+	a.stopSecondary(id)
 	// Folders held back because the removed account used them too can sync
 	// again: re-ask the gate now rather than at the next start. Live mode only;
 	// in on-demand mode an account's pairs must never get live watchers.
@@ -5446,9 +5475,22 @@ func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
 // its sync setup and local sync database only when clearData is set. The
 // secret deleter and the data clearer are injected so tests stay off the real
 // keychain.
-func forgetAccountFiles(d config.Dirs, id string, clearData bool, deleteSecret func(string) error, clear func(config.Dirs, string)) error {
+//
+// shownID is the account on screen ("" = none). When the store default is the
+// one going, which only happens while a switch or a sign-in is under way, the
+// shown account becomes the default in the same write. Left blank, the default
+// falls back to the first account in the file, so the next launch could open
+// on another one.
+func forgetAccountFiles(d config.Dirs, id, shownID string, clearData bool, deleteSecret func(string) error, clear func(config.Dirs, string)) error {
 	_ = deleteSecret(id)
-	if err := account.Update(d.AccountsFile(), func(s *account.Store) error { s.Remove(id); return nil }); err != nil {
+	if err := account.Update(d.AccountsFile(), func(s *account.Store) error {
+		wasDefault := s.DefaultID == id
+		s.Remove(id)
+		if wasDefault && shownID != "" {
+			_ = s.SetDefault(shownID) // no longer configured: the usual fallback stands
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	if clearData {
@@ -5498,6 +5540,12 @@ func (a *App) SignOut(acct string, clearData bool) string {
 	}
 	a.disconnectAllOnDemand()
 	a.stopEngine()
+	// Normally a no-op: stopEngine has just stopped the background accounts
+	// too. But a switch finishing since the route was chosen can have made the
+	// target one of them again, and its data is about to be removed.
+	if target != "" {
+		a.stopSecondary(target)
+	}
 	a.setShowOnSignIn("")
 	moreAccounts := false
 	// Remove the account resolved above by its id, not whatever is the default
@@ -5511,6 +5559,7 @@ func (a *App) SignOut(acct string, clearData bool) string {
 		return nil
 	})
 	if target != "" {
+		a.stopSecondary(target) // again, now that nothing can start it any more
 		// Its root, if its engine wasn't running to unmount it above.
 		a.unregisterRecordedRoot(target)
 		if clearData {
@@ -6102,8 +6151,12 @@ func normalizeServer(s string) string {
 // Kept as-is (a bound method) so the frontend bindings don't need regenerating.
 func (a *App) OpenSettings() { a.openSettingsTab("") }
 
+// accountTab is the settings tab of one account's page, followed by its ID.
+const accountTab = "account:"
+
 // openSettingsTab opens (or focuses) the settings window on a specific page
-// ("sync" | "exclusions" | "appearance" | "general"; "" = the shown account).
+// ("sync" | "exclusions" | "appearance" | "general" | "account:<id>"; "" = the
+// shown account).
 // Internal, NOT a binding — the tab reaches the frontend via the URL-hash query
 // on first open and a "settings-tab" event when the window is already open, so
 // no new App method (and no risky bindings regen) is needed.
@@ -6118,13 +6171,17 @@ func (a *App) openSettingsTab(tab string) {
 	}
 	url := "/#settings"
 	if tab != "" {
-		url += "?tab=" + tab
+		url += settingsQuery(tab)
 	}
 	a.settingsWin = a.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "settings", Title: brand.Current.Name + " — Settings", Width: 880, Height: 640, URL: url,
 	})
 	a.settingsWin.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { a.settingsWin = nil })
 }
+
+// settingsQuery carries the tab in the window's address, escaped: an account ID
+// is a login and a server, so it can hold spaces and anything else.
+func settingsQuery(tab string) string { return "?tab=" + url.QueryEscape(tab) }
 
 // GetBaseDir / SetBaseDir manage the local root for newly-synced folders.
 // acct "" means the shown account. An account that isn't running is read from
@@ -6565,7 +6622,7 @@ func (a *App) SetIgnore(patterns []string) {
 func (a *App) AutostartSupported() bool { return autostart.Supported() }
 func (a *App) AutostartEnabled() bool   { ok, _ := autostart.Enabled(); return ok }
 func (a *App) SetAutostart(on bool) string {
-	exe, err := os.Executable()
+	exe, err := launchPath()
 	if err != nil {
 		return err.Error()
 	}

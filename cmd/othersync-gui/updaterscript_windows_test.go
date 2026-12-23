@@ -69,3 +69,49 @@ func TestUpdaterScriptParses(t *testing.T) {
 		t.Fatalf("updater script has PowerShell syntax errors:\n%s", msg)
 	}
 }
+
+// The download address comes from the update feed. Nothing in it may reach
+// PowerShell as code.
+func TestCheckUpdateURL(t *testing.T) {
+	for _, ok := range []string{
+		"https://github.com/otherworld-dev/OtherSync/releases/download/v0.5.0.419/OtherSync.msix",
+		"https://downloads.example.com:8443/acme/Acme%20Cloud-0.5.0.7.msix?x=1&y=2",
+	} {
+		if err := checkUpdateURL(ok); err != nil {
+			t.Errorf("%s refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		"", "OtherSync.msix", "https:///x.msix", "file:///C:/x.msix",
+		"http://github.com/x.msix",
+		"https://user:pass@example.com/x.msix",
+		"https://example.com/$(calc).msix",
+		"https://example.com/x.msix'; calc; '",
+		`https://example.com/x.msix"`,
+		"https://example.com/x`n.msix",
+		"https://example.com/x\u2019.msix",
+		"https://example.com/x y.msix",
+		"https://example.com/x\r\ncalc",
+	} {
+		if err := checkUpdateURL(bad); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	if err := applyUpdate("https://example.com/$(calc).msix"); err == nil || !strings.Contains(err.Error(), "download address") {
+		t.Errorf("applyUpdate didn't check the address first: %v", err)
+	}
+}
+
+// A user name with an apostrophe is part of every path in the script.
+func TestUpdaterScriptQuotesHomeFolder(t *testing.T) {
+	home := `C:\Users\O'Brien\`
+	s := updaterScript("https://example.invalid/x.msix", "Nimbo_x", home+"u.log", "T", home+"u.xml", "Nimbo", "Nimbo", "x", "x", home+"u.vbs")
+	for _, want := range []string{`'C:\Users\O''Brien\u.log'`, `'C:\Users\O''Brien\u.xml'`, `'C:\Users\O''Brien\u.vbs'`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the script doesn't have %s, so it won't parse", want)
+		}
+	}
+	if strings.Contains(s, "O'Brien") {
+		t.Error("an unescaped home folder is left in the script")
+	}
+}

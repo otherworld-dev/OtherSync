@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -206,6 +207,10 @@ func createAppShortcut(id, name, aumid, icoPath string) error {
 	if dir == "" {
 		return errors.New("no Start menu folder")
 	}
+	settleErr := settleShortcutsFolder()
+	if settleErr != nil {
+		slog.Warn("could not make the real Start menu folder", "err", settleErr)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -287,5 +292,11 @@ func createAppShortcut(id, name, aumid, icoPath string) error {
 	if err != nil {
 		return err
 	}
-	return hrCall(pf.lpVtbl.Save, uintptr(unsafe.Pointer(pf)), lp, 1)
+	if err := hrCall(pf.lpVtbl.Save, uintptr(unsafe.Pointer(pf)), lp, 1); err != nil {
+		return err
+	}
+	if settleErr != nil {
+		return errShortcutLater
+	}
+	return nil
 }
