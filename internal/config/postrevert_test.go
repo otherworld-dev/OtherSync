@@ -53,8 +53,7 @@ func TestPostRevertUnreadableCountsAsMarked(t *testing.T) {
 	if d.IsPostRevert("x") {
 		t.Fatal("no file, but marked")
 	}
-	const damaged = `["x", "y`
-	if err := os.WriteFile(d.PostRevertFile(), []byte(damaged), 0o600); err != nil {
+	if err := os.Mkdir(d.PostRevertFile(), 0o700); err != nil { // can't be read as a file
 		t.Fatal(err)
 	}
 	if !d.IsPostRevert("x") || !d.IsPostRevert("anything") {
@@ -63,7 +62,54 @@ func TestPostRevertUnreadableCountsAsMarked(t *testing.T) {
 	if d.MarkPostRevert("z") == nil || d.ClearPostRevert("x") == nil {
 		t.Error("the unreadable file was accepted")
 	}
-	if b, _ := os.ReadFile(d.PostRevertFile()); string(b) != damaged {
-		t.Errorf("the unreadable file was written over: %s", b)
+}
+
+// A damaged file must not block for good, nor lose a mark: every folder of
+// every account is marked again, and each mark goes with a clean pass.
+func TestPostRevertDamagedFileStartsAgain(t *testing.T) {
+	d := Dirs{Config: t.TempDir()}
+	if err := d.WithAccount("a").SavePairs([]SyncPair{{LocalDir: "a-live"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WithAccount("b").UpdateAccountState(func(s *AccountState) {
+		s.BaseDir, s.OnDemandRoot = "b-base", "b-root"
+		s.RememberedPairs = []SyncPair{{LocalDir: "b-parked"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, damaged := range []string{`["x", "y`, "", `{"x":1}`} {
+		if err := os.WriteFile(d.PostRevertFile(), []byte(damaged), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{"a-live", "b-base", "b-root", "b-parked"} {
+			if !d.IsPostRevert(dir) {
+				t.Errorf("%q: %s isn't marked", damaged, dir)
+			}
+		}
+		if d.IsPostRevert("elsewhere") {
+			t.Errorf("%q: still blocking everything", damaged)
+		}
+		if b, _ := os.ReadFile(d.PostRevertFile() + ".bad"); string(b) != damaged {
+			t.Errorf("%q: kept %q", damaged, b)
+		}
+		if err := d.ClearPostRevert("a-live"); err != nil || d.IsPostRevert("a-live") || !d.IsPostRevert("b-root") {
+			t.Errorf("%q: the marks don't clear one by one (%v)", damaged, err)
+		}
+	}
+}
+
+// If an account's folders can't be listed, the marks can't be made again.
+func TestPostRevertDamagedAndSetupUnreadable(t *testing.T) {
+	d := Dirs{Config: t.TempDir()}
+	for _, f := range []string{d.PostRevertFile(), d.WithAccount("a").PairsFile()} {
+		if err := os.WriteFile(f, []byte("["), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !d.IsPostRevert("anything") || d.MarkPostRevert("x") == nil {
+		t.Error("marks were made up without knowing every folder")
+	}
+	if b, _ := os.ReadFile(d.PostRevertFile()); string(b) != "[" {
+		t.Errorf("the file was written over: %s", b)
 	}
 }
