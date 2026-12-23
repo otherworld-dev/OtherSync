@@ -195,13 +195,17 @@ func TestNowEmitterThrottles(t *testing.T) {
 		lastEmit.Store(time.Now().UnixNano())
 	})
 	start := time.Now()
+	var lastNudge time.Time
 	for i := 0; i < 100; i++ {
+		lastNudge = time.Now() // before the nudge: its emit can come at once
 		e.nudge()
 		time.Sleep(time.Millisecond)
 	}
-	lastNudge := time.Now()
-	spent := lastNudge.Sub(start)
-	time.Sleep(200 * time.Millisecond)
+	spent := time.Since(start)
+	for end := time.Now().Add(5 * time.Second); lastEmit.Load() < lastNudge.UnixNano() && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond) // and no more than that one
 	// 100 ms of nudges at one emit per 50 ms: 2 to 4 emits. A loaded machine
 	// can stretch the nudging, and the bound stretches with it.
 	max := int32(4)
