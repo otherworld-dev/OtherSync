@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"math"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -74,6 +75,18 @@ func TestComposeNow(t *testing.T) {
 		{name: "paused with conflicts",
 			in:    nowInput{Paused: true, Attention: AttentionInfo{Conflicts: 1}},
 			state: "attention", main: "1 item needs you", sub: "1 conflict", tab: "conflicts"},
+		{name: "folder paused for review",
+			in:    nowInput{Frozen: 1, FrozenID: "me@x", Problem: "Sync paused — needs review"},
+			state: "attention", main: "Sync paused — needs review", sub: "1 folder", tab: "review:me@x"},
+		{name: "folders paused for review, beside a conflict and a user pause",
+			in:    nowInput{Frozen: 2, FrozenID: "me@x", Paused: true, Attention: AttentionInfo{Conflicts: 1}},
+			state: "attention", main: "Sync paused — needs review", sub: "2 folders, 1 other item needs you", tab: "review:me@x"},
+		{name: "folder paused for review while offline",
+			in:    nowInput{Frozen: 1, FrozenID: "me@x", Offline: true},
+			state: "attention", main: "Sync paused — needs review", sub: "1 folder", tab: "review:me@x"},
+		{name: "signing in again comes before a review",
+			in:    nowInput{Frozen: 1, FrozenID: "me@x", SignIn: []string{"Work"}, SignInID: "w@x"},
+			state: "attention", main: "Work needs signing in again", sub: "", tab: "signin:w@x"},
 		{name: "paused",
 			in:    nowInput{Paused: true, Waiting: 4},
 			state: "paused", main: "Paused", sub: "4 changes waiting", tab: "activity"},
@@ -592,5 +605,18 @@ func TestSignedOutOthers(t *testing.T) {
 	}
 	if logins, first := signedOutOthers(accts, nil, "a"); logins != nil || first != "" {
 		t.Errorf("none lost: got %v / %q", logins, first)
+	}
+}
+
+// The review tab reaches the Settings window whole: an account ID can hold
+// spaces and characters with a meaning in an address.
+func TestSettingsQueryEscapesAccountID(t *testing.T) {
+	id := "Test User+1@cloud.example.com/next cloud&x=1#y"
+	q, err := url.ParseQuery(strings.TrimPrefix(settingsQuery(accountTab+id), "?"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := q.Get("tab"); got != accountTab+id {
+		t.Errorf("tab = %q, want %q", got, accountTab+id)
 	}
 }

@@ -4154,6 +4154,11 @@ func (a *App) OpenStatusTab(tab string) {
 		a.showLoginFor(id)
 		return
 	}
+	// So does "needs review", for the account's Settings page (Deck #1224).
+	if id, ok := strings.CutPrefix(tab, reviewTab); ok {
+		a.openSettingsTab(accountTab + id)
+		return
+	}
 	a.openStatus(tab)
 }
 
@@ -6121,8 +6126,12 @@ func normalizeServer(s string) string {
 // Kept as-is (a bound method) so the frontend bindings don't need regenerating.
 func (a *App) OpenSettings() { a.openSettingsTab("") }
 
+// accountTab is the settings tab of one account's page, followed by its ID.
+const accountTab = "account:"
+
 // openSettingsTab opens (or focuses) the settings window on a specific page
-// ("sync" | "exclusions" | "appearance" | "general"; "" = the shown account).
+// ("sync" | "exclusions" | "appearance" | "general" | "account:<id>"; "" = the
+// shown account).
 // Internal, NOT a binding — the tab reaches the frontend via the URL-hash query
 // on first open and a "settings-tab" event when the window is already open, so
 // no new App method (and no risky bindings regen) is needed.
@@ -6137,13 +6146,17 @@ func (a *App) openSettingsTab(tab string) {
 	}
 	url := "/#settings"
 	if tab != "" {
-		url += "?tab=" + tab
+		url += settingsQuery(tab)
 	}
 	a.settingsWin = a.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "settings", Title: brand.Current.Name + " — Settings", Width: 880, Height: 640, URL: url,
 	})
 	a.settingsWin.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { a.settingsWin = nil })
 }
+
+// settingsQuery carries the tab in the window's address, escaped: an account ID
+// is a login and a server, so it can hold spaces and anything else.
+func settingsQuery(tab string) string { return "?tab=" + url.QueryEscape(tab) }
 
 // GetBaseDir / SetBaseDir manage the local root for newly-synced folders.
 // acct "" means the shown account. An account that isn't running is read from

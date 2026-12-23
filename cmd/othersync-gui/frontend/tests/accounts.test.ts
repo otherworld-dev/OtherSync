@@ -33,6 +33,12 @@ test("initialSelection falls back to the first account when none is active", () 
   assert.deepEqual(initialSelection([b, acct("c")], ""), { kind: "account", id: "b" });
 });
 
+test("initialSelection opens the account a tab names", () => {
+  const c = acct("Test User@example.com/cloud");
+  assert.deepEqual(initialSelection([a, c], "account:" + c.id), { kind: "account", id: c.id });
+  assert.deepEqual(initialSelection([a, c], "account:gone"), { kind: "account", id: "a" });
+});
+
 test("nextSelection falls back when the selected account vanishes", () => {
   assert.deepEqual(nextSelection([a], { kind: "account", id: "b" }), { kind: "account", id: "a" });
   assert.deepEqual(nextSelection([], { kind: "account", id: "b" }), { kind: "signedout" });
