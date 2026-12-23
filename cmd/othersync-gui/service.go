@@ -3231,6 +3231,7 @@ func (a *App) buildTrayMenu() *application.Menu {
 		m.Add("Quit " + brand.Current.Name).OnClick(func(*application.Context) { a.quit("tray menu") })
 		return m
 	}
+	a.addOpenFlyoutItem(m)
 	m.Add("Sync now").OnClick(func(*application.Context) { a.SyncNow() })
 
 	ps := a.PauseInfo()
