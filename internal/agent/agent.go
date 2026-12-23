@@ -106,6 +106,7 @@ type Engine struct {
 	busyMu       sync.Mutex
 	busy         map[string]string        // absolute path -> pair-relative: uploads waiting on a program (inuse.go)
 	watchDone    map[string]chan struct{} // key -> closed when the watcher goroutine exits (for a synchronous, drained stop)
+	watchAgain   map[string]bool          // key -> start its watcher once the old one's goroutine has exited (see startWatcher)
 
 	// Per-pair sync health (see pairhealth.go). Lazily created so a zero-value
 	// Engine — constructed before Run — works without setup.
@@ -5679,6 +5680,10 @@ func (e *Engine) ReloadPairs() error {
 // never be stopped. A pair recorded before Run — e.g. mountSecondaryOnDemand's
 // AddSyncPair, or a mobile AddSyncFolder racing Start — stays in config, and
 // watching begins when Run (or the next ReloadPairs while running) starts it).
+//
+// A pair has one watcher goroutine at a time. If the last one was stopped but
+// its pass hasn't ended yet, the pair waits for it and is then looked at afresh
+// (it may have been removed or held back by then).
 func (e *Engine) startWatcher(p Pair) {
 	key := PairKey(p.LocalDir, p.RemoteRoot)
 	e.watchMu.Lock()
@@ -5688,6 +5693,16 @@ func (e *Engine) startWatcher(p Pair) {
 	}
 	if _, ok := e.watchers[key]; ok {
 		e.watchMu.Unlock()
+		return
+	}
+	if old := e.watchDone[key]; old != nil {
+		if e.watchAgain == nil {
+			e.watchAgain = make(map[string]bool)
+		}
+		e.watchAgain[key] = true
+		runCtx := e.runCtx
+		e.watchMu.Unlock()
+		go e.startWatcherAfter(runCtx, key, old)
 		return
 	}
 	cctx, cancel := context.WithCancel(e.runCtx)
@@ -5771,15 +5786,45 @@ func (e *Engine) startWatcher(p Pair) {
 			ServerFault:   func(err error) bool { return transport.StatusCode(err) >= 500 },
 		}, syncFn)
 
-		e.watchMu.Lock()
-		delete(e.watchers, key)
-		delete(e.triggers, key)
-		delete(e.triggersFull, key)
-		delete(e.triggersUser, key)
-		delete(e.nudges, key)
-		delete(e.watchDone, key)
-		e.watchMu.Unlock()
+		e.forgetWatcher(key, done)
 	}()
+}
+
+// startWatcherAfter starts a pair's watcher once the one before it (old) has
+// exited, unless the pair was stopped again in the meantime.
+func (e *Engine) startWatcherAfter(runCtx context.Context, key string, old <-chan struct{}) {
+	select {
+	case <-old:
+	case <-runCtx.Done():
+		return
+	}
+	e.watchMu.Lock()
+	again := e.watchAgain[key]
+	delete(e.watchAgain, key)
+	e.watchMu.Unlock()
+	if !again || runCtx.Err() != nil {
+		return
+	}
+	if err := e.ReloadPairs(); err != nil {
+		slog.Warn("could not start watching a folder again", "pair", key, "err", err)
+	}
+}
+
+// forgetWatcher drops the entries of the watcher whose goroutine is ending,
+// known by its done channel. Entries that belong to another watcher stay: one
+// that isn't listed can't be stopped.
+func (e *Engine) forgetWatcher(key string, done chan struct{}) {
+	e.watchMu.Lock()
+	defer e.watchMu.Unlock()
+	if e.watchDone[key] != done {
+		return
+	}
+	delete(e.watchers, key)
+	delete(e.triggers, key)
+	delete(e.triggersFull, key)
+	delete(e.triggersUser, key)
+	delete(e.nudges, key)
+	delete(e.watchDone, key)
 }
 
 // stopWatcher cancels a pair's watcher and clears its deferred conflicts/blocks.
@@ -5788,6 +5833,7 @@ func (e *Engine) stopWatcher(key string) {
 	cancel := e.watchers[key]
 	delete(e.watchers, key)
 	delete(e.triggers, key)
+	delete(e.watchAgain, key)
 	e.watchMu.Unlock()
 	e.forgetPairHealth(key) // a folder that is gone is not a folder that is broken
 	if cancel != nil {
@@ -5841,6 +5887,7 @@ func (e *Engine) stopWatcherSync(key string) {
 	done := e.watchDone[key]
 	delete(e.watchers, key)
 	delete(e.triggers, key)
+	delete(e.watchAgain, key)
 	e.watchMu.Unlock()
 	if cancel != nil {
 		cancel()
