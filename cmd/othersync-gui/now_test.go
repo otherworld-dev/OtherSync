@@ -620,3 +620,16 @@ func TestSettingsQueryEscapesAccountID(t *testing.T) {
 		t.Errorf("tab = %q, want %q", got, accountTab+id)
 	}
 }
+
+// Paused folders count across accounts, and the first account with any is the
+// one the line opens.
+func TestCountFrozen(t *testing.T) {
+	n := map[string]int{"b": 2, "c": 1}
+	engines := []*nowEngine{{id: "a", shown: true}, {id: "b"}, {id: "c"}}
+	if total, first := countFrozen(engines, func(ne *nowEngine) int { return n[ne.id] }); total != 3 || first != "b" {
+		t.Errorf("got %d, %q; want 3, b", total, first)
+	}
+	if total, first := countFrozen(engines, func(*nowEngine) int { return 0 }); total != 0 || first != "" {
+		t.Errorf("got %d, %q; want none", total, first)
+	}
+}

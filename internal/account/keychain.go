@@ -3,6 +3,7 @@ package account
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync/atomic"
 
 	"github.com/zalando/go-keyring"
@@ -67,12 +68,23 @@ func DeleteSecret(accountID string) error {
 	return (*secrets.Load()).Delete(accountID)
 }
 
+// keychainError puts a plain message on a keychain failure the user can do
+// something about, keeping the raw error for the log and errors.Is.
+func keychainError(err error) error {
+	msg, ok := explainKeychain(err)
+	if !ok {
+		return err
+	}
+	slog.Warn("keychain unavailable", "err", err)
+	return &loginError{msg: msg, err: err}
+}
+
 // keychainStore is the desktop backend: the OS keychain.
 type keychainStore struct{}
 
 func (keychainStore) Set(accountID, appPassword string) error {
 	if err := keyring.Set(keychainService, accountID, appPassword); err != nil {
-		return fmt.Errorf("store app password in keychain: %w", err)
+		return keychainError(fmt.Errorf("store app password in keychain: %w", err))
 	}
 	return nil
 }
@@ -86,7 +98,7 @@ func (keychainStore) Get(accountID string) (string, error) {
 		return pw, nil
 	}
 	if !errors.Is(err, keyring.ErrNotFound) {
-		return "", fmt.Errorf("read app password from keychain: %w", err)
+		return "", keychainError(fmt.Errorf("read app password from keychain: %w", err))
 	}
 	// Fall back to the legacy service and migrate.
 	if legacy, lerr := keyring.Get(legacyKeychainService, accountID); lerr == nil {

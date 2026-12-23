@@ -2,8 +2,8 @@
 // state of every path — in a per-account SQLite database. The baseline is the
 // common ancestor the engine's three-way diff compares remote and local against.
 //
-// It uses the pure-Go modernc.org/sqlite driver (registered as "sqlite") so the
-// project cross-compiles without cgo.
+// It uses the pure-Go modernc.org/sqlite driver, so the project cross-compiles
+// without cgo, except on x86_64 Android (see driver_cgo.go).
 package state
 
 import (
@@ -14,8 +14,6 @@ import (
 	"sync"
 
 	"github.com/otherworld-dev/othersync/internal/engine"
-
-	_ "modernc.org/sqlite"
 )
 
 // Store is a handle to one account's sync-state database.
@@ -90,7 +88,7 @@ CREATE TABLE IF NOT EXISTS scan_checkpoint (
 // resident in RAM (faster warm syncs, larger footprint); false reads from disk per
 // sync (smaller footprint — the default "low memory mode").
 func Open(path, accountID string, cacheBaseline bool) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(driverName, path)
 	if err != nil {
 		return nil, fmt.Errorf("open state db: %w", err)
 	}

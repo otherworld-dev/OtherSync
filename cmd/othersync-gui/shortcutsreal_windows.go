@@ -24,7 +24,8 @@ import (
 // Windows redirects a folder a packaged app makes directly under Start
 // Menu\Programs into the package's private storage: the app sees its shortcuts
 // there and Start never does (GitHub #16). The manifest excludes our folder
-// from that, but Windows 10 is older than the exclusion and ignores it.
+// from that, but Windows 10 is older than the exclusion and ignores it, and the
+// Store build has to go without: the Store refuses the capability it needs.
 //
 // What always works is writing into a folder that really exists: only new
 // folders are redirected. So a scheduled task, which runs outside the package,
@@ -39,12 +40,12 @@ const exclusionMinBuild = 20348
 
 // startFolderRedirected reports whether this install's Start-menu folder is
 // subject to the redirection above.
-func startFolderRedirected(packaged bool, build uint32) bool {
-	return packaged && build < exclusionMinBuild
+func startFolderRedirected(packaged, store bool, build uint32) bool {
+	return packaged && (store || build < exclusionMinBuild)
 }
 
 func shortcutsRedirected() bool {
-	return startFolderRedirected(packageFamilyName() != "", windows.RtlGetVersion().BuildNumber)
+	return startFolderRedirected(packageFamilyName() != "", isStoreBuild(), windows.RtlGetVersion().BuildNumber)
 }
 
 // privateShortcutsDir is where Windows keeps the package's private copy of the
@@ -60,8 +61,14 @@ func privateShortcutsDir(localAppData, roamingAppData, pfn, real string) string 
 	return filepath.Join(localAppData, "Packages", pfn, "LocalCache", "Roaming", rel)
 }
 
-// settleMu keeps two shortcuts created together from both starting the task.
-var settleMu sync.Mutex
+// settleMu keeps two shortcuts created together from both starting the task,
+// and guards settleFailed: a task that never runs costs a 30-second wait, so one
+// failure is remembered until the app restarts rather than paid for again with
+// every app window opened.
+var (
+	settleMu     sync.Mutex
+	settleFailed error
+)
 
 // settleShortcutsFolder makes sure the Start-menu folder is the real one and
 // holds everything written so far. It does nothing where the folder isn't
@@ -80,12 +87,17 @@ func settleShortcutsFolder() error {
 	if !dirExists(private) && dirExists(real) {
 		return nil
 	}
+	if settleFailed != nil {
+		return settleFailed
+	}
 	if err := shellns.RunOutOfContainer("start-menu", settleScript(real, private)); err != nil {
+		settleFailed = err
 		return err
 	}
 	// With the private copy gone, what the app sees is the real folder.
 	if dirExists(private) || !dirExists(real) {
-		return errors.New("the Start menu folder could not be made")
+		settleFailed = errors.New("the Start menu folder could not be made")
+		return settleFailed
 	}
 	slog.Info("app shortcuts are in the real Start menu folder", "dir", real)
 	return nil
@@ -128,9 +140,9 @@ func holdsShortcut(dir string) bool {
 // settleScript renders the task's work: make real, move private's contents
 // into it, remove private. The private copy of a file wins over a real one of
 // the same name, as it is the one the app has been showing and updating. The
-// private folder is removed only once no file is left in it, so a file that
-// can't be moved is never lost. Nothing in here may stop the script early: the
-// caller waits for the end of it.
+// private folder is removed only once no file is left in it, and a private file
+// only once it has been copied, so nothing that can't be moved is lost. Nothing
+// in here may stop the script early: the caller waits for the end of it.
 func settleScript(real, private string) string {
 	return fmt.Sprintf("$real = %s\r\n$private = %s\r\n", psquote.Quote(real), psquote.Quote(private)) +
 		"try {\r\n" +
@@ -144,12 +156,17 @@ func settleScript(real, private string) string {
 		"    foreach ($f in @(Get-ChildItem -LiteralPath $private -Recurse -Force -File)) {\r\n" +
 		"      $to = Join-Path $real $f.FullName.Substring($private.Length + 1)\r\n" +
 		"      try {\r\n" +
-		"        if ([IO.File]::Exists($to)) { [IO.File]::SetAttributes($to, 'Normal'); [IO.File]::Delete($to) }\r\n" +
-		"        [IO.File]::Move($f.FullName, $to)\r\n" +
+		"        if ([IO.File]::Exists($to)) { [IO.File]::SetAttributes($to, 'Normal') }\r\n" +
+		"        [IO.File]::Copy($f.FullName, $to, $true)\r\n" + // attributes come too
+		"        [IO.File]::SetAttributes($f.FullName, 'Normal')\r\n" +
+		"        [IO.File]::Delete($f.FullName)\r\n" +
 		"      } catch {}\r\n" +
 		"    }\r\n" +
-		"    if (-not (Get-ChildItem -LiteralPath $private -Recurse -Force -File)) {\r\n" +
-		"      Remove-Item -LiteralPath $private -Recurse -Force -ErrorAction SilentlyContinue\r\n" +
+		// Deepest first and never recursive, so a file that turns up meanwhile
+		// stops the removal instead of going with it.
+		"    $dirs = @(Get-ChildItem -LiteralPath $private -Recurse -Force -Directory | ForEach-Object { $_.FullName }) + $private\r\n" +
+		"    foreach ($d in @($dirs | Sort-Object -Property Length -Descending)) {\r\n" +
+		"      try { [IO.File]::SetAttributes($d, 'Directory'); [IO.Directory]::Delete($d, $false) } catch {}\r\n" +
 		"    }\r\n" +
 		"  }\r\n" +
 		"} catch {}\r\n"

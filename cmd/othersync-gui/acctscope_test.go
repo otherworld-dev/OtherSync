@@ -366,3 +366,24 @@ func TestSignOutStopsTargetBeforeClearing(t *testing.T) {
 		t.Errorf("order is stopEngine %d, stopSecondary %d, clearSyncData %d; want them rising", engine, second, clear)
 	}
 }
+
+// An account that signed out while its engine was being built must be stopped
+// again, but a file that can't be read isn't a sign-out.
+func TestAccountConfigured(t *testing.T) {
+	d := config.Dirs{Config: t.TempDir(), Data: t.TempDir()}
+	if err := account.Update(d.AccountsFile(), func(s *account.Store) error {
+		s.Upsert(account.Account{ID: "a", ServerURL: "https://a.example", LoginName: "a"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !accountConfigured(d, "a") || accountConfigured(d, "b") {
+		t.Errorf("a = %v, b = %v; want true, false", accountConfigured(d, "a"), accountConfigured(d, "b"))
+	}
+	if err := os.WriteFile(d.AccountsFile(), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !accountConfigured(d, "a") {
+		t.Error("an unreadable accounts file counted as signed out")
+	}
+}

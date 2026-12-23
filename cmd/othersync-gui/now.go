@@ -854,14 +854,19 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 		}
 	}
 
-	for _, ne := range engines { // the shown account is first
-		if n := len(ne.eng.FrozenViews()); n > 0 {
-			in.Frozen += n
-			if in.FrozenID == "" {
-				in.FrozenID = ne.id
-			}
+	// Live folders only. A virtual-files account runs no folder passes, and its
+	// Settings page has no Resume button, so a pause left from before the switch
+	// would sit on the line with no way to clear it.
+	in.Frozen, in.FrozenID = countFrozen(engines, func(ne *nowEngine) int {
+		n := len(ne.eng.FrozenViews())
+		if n == 0 {
+			return 0 // the usual case: no need to read the account's settings
 		}
-	}
+		if mode, err := a.modeOf(ne.id); err == nil && mode == "ondemand" {
+			return 0
+		}
+		return n
+	})
 
 	ps := shown.PauseState()
 	in.Paused, in.PauseUntil = ps.Paused, ps.Until
@@ -897,6 +902,19 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 		}
 	}
 	return in
+}
+
+// countFrozen adds up the folders paused for review and names the first account
+// that has any. engines starts with the shown account, so that one wins.
+func countFrozen(engines []*nowEngine, frozen func(*nowEngine) int) (total int, first string) {
+	for _, ne := range engines {
+		n := frozen(ne)
+		if n > 0 && first == "" {
+			first = ne.id
+		}
+		total += n
+	}
+	return total, first
 }
 
 // signInTab is the line's Tab for an account to sign in again: OpenStatusTab

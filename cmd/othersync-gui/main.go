@@ -224,7 +224,7 @@ func main() {
 	// change has to put it back (setTrayIcon). The name in the taskbar settings
 	// comes from the exe's version resource instead (versioninfo.rc, GitHub #9).
 	tray.SetTooltip(brand.Current.Name)
-	tray.AttachWindow(flyout)
+	anchored := attachFlyout(app, tray, flyout)
 	svc.tray = tray
 
 	// Re-assert the logical size AND re-anchor to the tray whenever the panel is
@@ -246,11 +246,11 @@ func main() {
 	// anchor silently leaves the panel wherever WM_DPICHANGED put it.
 	reanchor := func(*application.WindowEvent) {
 		flyout.SetSize(flyoutWidthFor(svc.FlyoutAppearance().PanelWidth), flyoutHeight)
-		if err := tray.PositionWindow(flyout, 0); err != nil {
+		if err := tray.PositionWindow(anchored, 0); err != nil {
 			slog.Debug("could not re-anchor the flyout to the tray", "err", err)
 		}
 	}
-	flyout.OnWindowEvent(events.Common.WindowShow, func(e *application.WindowEvent) {
+	flyout.OnWindowEvent(flyoutShown, func(e *application.WindowEvent) {
 		reanchor(e)
 		// "Checked N min ago" has aged while the panel was hidden: have it
 		// look again (Flyout.svelte also refreshes on focus).

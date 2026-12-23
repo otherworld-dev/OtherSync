@@ -445,16 +445,14 @@ func RunOutOfContainer(action, body string) error {
 		fmt.Sprintf("Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue\r\n", psQuote(taskXML)) +
 		fmt.Sprintf("Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue\r\n", psQuote(vbs)) +
 		"Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"
-	if err := os.WriteFile(ps1, scriptBytes(script), 0o644); err != nil {
+	if err := os.WriteFile(ps1, ScriptBytes(script), 0o644); err != nil {
 		return err
 	}
 	// The task cannot run powershell.exe directly: a console process gets its
 	// conhost window created BEFORE -WindowStyle Hidden is processed, so every
 	// sync-mode switch flashed a black box. wscript.exe is a windowless host,
 	// and Run's window style 0 creates the console hidden from the start.
-	launcher := "CreateObject(\"WScript.Shell\").Run \"powershell -NoProfile -ExecutionPolicy Bypass -File \"\"" +
-		ps1 + "\"\"\", 0, False\r\n"
-	if err := os.WriteFile(vbs, []byte(launcher), 0o644); err != nil {
+	if err := os.WriteFile(vbs, LauncherBytes(ps1), 0o644); err != nil {
 		return err
 	}
 	xml := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
@@ -544,11 +542,20 @@ func waitGone(path string, timeout time.Duration) error {
 // be psquote's version, which also doubles the typographic quotes.
 func psQuote(s string) string { return psquote.Quote(s) }
 
-// scriptBytes is a script's file content: UTF-8 with a BOM. Without the BOM
+// LauncherBytes is the content of the .vbs that runs the script ps1 with no
+// window. UTF-16 with a BOM, because Windows Script Host reads anything else in
+// the ANSI code page: a user name such as José then gave a path that doesn't
+// exist, and the script silently never ran.
+func LauncherBytes(ps1 string) []byte {
+	return utf16LEBOM("CreateObject(\"WScript.Shell\").Run \"powershell -NoProfile -ExecutionPolicy Bypass -File \"\"" +
+		ps1 + "\"\"\", 0, False\r\n")
+}
+
+// ScriptBytes is a script's file content: UTF-8 with a BOM. Without the BOM
 // Windows PowerShell 5.1 reads the file in the ANSI code page, which garbles
 // any non-ASCII name and can turn a byte of one (0x91-0x92 in cp1252) into a
 // quote that psQuote never saw.
-func scriptBytes(script string) []byte {
+func ScriptBytes(script string) []byte {
 	return append([]byte("\xEF\xBB\xBF"), script...)
 }
 

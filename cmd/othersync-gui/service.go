@@ -630,6 +630,15 @@ func (a *App) startSecondary(ctx context.Context, d config.Dirs, ac account.Acco
 	eng.SetOverlayRefresh(overlay.NotifyChange)
 	pairs := a.readyFolders(eng)
 	a.addSecondary(id, &secondaryEngine{eng: eng, cancel: cancel})
+	// Building the engine asked the server things, and the account may have
+	// signed out meanwhile. Sign-out removes it from the store and then stops
+	// it here, so looking after registering leaves no gap between the two.
+	if !accountConfigured(d, id) {
+		slog.Info("account signed out while it was starting", "account", ac.LoginName)
+		a.stopFinish(id) // readyFolders may have started one
+		a.stopSecondary(id)
+		return
+	}
 	a.refreshOverlayRoots() // its mount came before it was listed
 	// Its conflicts, can't-sync files and locks count toward "N items
 	// need you": drop the cached counts when they change. Only the
@@ -750,6 +759,17 @@ func (a *App) refreshOverlayRoots() {
 		byAcct[m.accountID] = append(byAcct[m.accountID], dir)
 	}
 	a.eachEngine(func(e *agent.Engine) { e.SetOverlayRoots(byAcct[e.Account.ID]) })
+}
+
+// accountConfigured reports whether id is still in the accounts file. One that
+// can't be read counts as yes: a passing read error must not stop an account.
+func accountConfigured(d config.Dirs, id string) bool {
+	st, err := account.LoadStore(d.AccountsFile())
+	if err != nil {
+		return true
+	}
+	_, ok := st.Find(id)
+	return ok
 }
 
 // stopSecondary stops one background account engine and its on-demand mounts.
@@ -3167,6 +3187,7 @@ func (a *App) buildTrayMenu() *application.Menu {
 		m.Add("Quit " + brand.Current.Name).OnClick(func(*application.Context) { a.quit("tray menu") })
 		return m
 	}
+	a.addOpenFlyoutItem(m)
 	m.Add("Sync now").OnClick(func(*application.Context) { a.SyncNow() })
 
 	ps := a.PauseInfo()
@@ -5400,9 +5421,13 @@ func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
 	a.acctMu.Lock()
 	delete(a.acctStatus, id)
 	a.acctMu.Unlock()
-	if err := forgetAccountFiles(d, id, a.shownID(), clearData, account.DeleteSecret, a.clearSyncData); err != nil {
+	if err := forgetAccountFiles(d, id, a.shownID(), clearData, account.DeleteSecret, func(ad config.Dirs, acct string) {
+		a.stopSecondary(acct) // started again before it left the store (startSecondaries)
+		a.clearSyncData(ad, acct)
+	}); err != nil {
 		return err.Error()
 	}
+	a.stopSecondary(id)
 	// Folders held back because the removed account used them too can sync
 	// again: re-ask the gate now rather than at the next start.
 	a.regateAll()
@@ -5511,6 +5536,7 @@ func (a *App) SignOut(acct string, clearData bool) string {
 		return nil
 	})
 	if target != "" {
+		a.stopSecondary(target) // again, now that nothing can start it any more
 		// Its root, if its engine wasn't running to unmount it above.
 		a.unregisterRecordedRoot(target)
 		if clearData {
@@ -6637,7 +6663,7 @@ func (a *App) SetIgnore(patterns []string) {
 func (a *App) AutostartSupported() bool { return autostart.Supported() }
 func (a *App) AutostartEnabled() bool   { ok, _ := autostart.Enabled(); return ok }
 func (a *App) SetAutostart(on bool) string {
-	exe, err := os.Executable()
+	exe, err := launchPath()
 	if err != nil {
 		return err.Error()
 	}

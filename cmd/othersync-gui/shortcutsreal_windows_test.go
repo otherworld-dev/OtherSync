@@ -15,15 +15,18 @@ func TestStartFolderRedirected(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		packaged bool
+		store    bool
 		build    uint32
 		want     bool
 	}{
-		{"Windows 10 22H2", true, 19045, true},
-		{"Windows 11", true, 22631, false},
-		{"first build with the exclusion", true, 20348, false},
-		{"a loose build is never redirected", false, 19045, false},
+		{"Windows 10 22H2", true, false, 19045, true},
+		{"Windows 11", true, false, 22631, false},
+		{"Windows 11, from the Store", true, true, 22631, true},
+		{"Windows 10, from the Store", true, true, 19045, true},
+		{"first build with the exclusion", true, false, 20348, false},
+		{"a loose build is never redirected", false, false, 19045, false},
 	} {
-		if got := startFolderRedirected(c.packaged, c.build); got != c.want {
+		if got := startFolderRedirected(c.packaged, c.store, c.build); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -121,6 +124,33 @@ func TestSettleScriptNeverLosesAFile(t *testing.T) {
 	}
 	if !holdsShortcut(private) {
 		t.Error("holdsShortcut misses the shortcut left behind, so nothing would retry it")
+	}
+}
+
+// A private file that can't even be read must not cost the real one of the same
+// name: it used to be deleted to make room before the move was tried.
+func TestSettleScriptKeepsTheRealFileWhenThePrivateOneIsLocked(t *testing.T) {
+	root := t.TempDir()
+	real, private := filepath.Join(root, "real"), filepath.Join(root, "private")
+	for dir, body := range map[string]string{real: "old", private: "new"} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "Notes.lnk"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, _ := windows.UTF16PtrFromString(filepath.Join(private, "Notes.lnk"))
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSettle(t, real, private)
+	_ = windows.CloseHandle(h)
+	for dir, want := range map[string]string{real: "old", private: "new"} {
+		if b, err := os.ReadFile(filepath.Join(dir, "Notes.lnk")); err != nil || string(b) != want {
+			t.Errorf("%s: %q, %v; want %q", filepath.Base(dir), b, err, want)
+		}
 	}
 }
 
