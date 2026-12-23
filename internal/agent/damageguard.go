@@ -319,7 +319,7 @@ type FrozenView struct {
 func (e *Engine) FrozenViews() map[string]FrozenView {
 	out := map[string]FrozenView{}
 	set := e.guard.Load()
-	if set == nil {
+	if set == nil || len(*set) == 0 { // the usual case, without reading the pairs file
 		return out
 	}
 	pairs, err := e.Pairs()
