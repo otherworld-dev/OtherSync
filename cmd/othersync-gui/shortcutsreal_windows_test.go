@@ -15,15 +15,18 @@ func TestStartFolderRedirected(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		packaged bool
+		store    bool
 		build    uint32
 		want     bool
 	}{
-		{"Windows 10 22H2", true, 19045, true},
-		{"Windows 11", true, 22631, false},
-		{"first build with the exclusion", true, 20348, false},
-		{"a loose build is never redirected", false, 19045, false},
+		{"Windows 10 22H2", true, false, 19045, true},
+		{"Windows 11", true, false, 22631, false},
+		{"Windows 11, from the Store", true, true, 22631, true},
+		{"Windows 10, from the Store", true, true, 19045, true},
+		{"first build with the exclusion", true, false, 20348, false},
+		{"a loose build is never redirected", false, false, 19045, false},
 	} {
-		if got := startFolderRedirected(c.packaged, c.build); got != c.want {
+		if got := startFolderRedirected(c.packaged, c.store, c.build); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}

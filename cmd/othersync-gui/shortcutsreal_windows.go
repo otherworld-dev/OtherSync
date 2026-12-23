@@ -24,7 +24,8 @@ import (
 // Windows redirects a folder a packaged app makes directly under Start
 // Menu\Programs into the package's private storage: the app sees its shortcuts
 // there and Start never does (GitHub #16). The manifest excludes our folder
-// from that, but Windows 10 is older than the exclusion and ignores it.
+// from that, but Windows 10 is older than the exclusion and ignores it, and the
+// Store build has to go without: the Store refuses the capability it needs.
 //
 // What always works is writing into a folder that really exists: only new
 // folders are redirected. So a scheduled task, which runs outside the package,
@@ -39,12 +40,12 @@ const exclusionMinBuild = 20348
 
 // startFolderRedirected reports whether this install's Start-menu folder is
 // subject to the redirection above.
-func startFolderRedirected(packaged bool, build uint32) bool {
-	return packaged && build < exclusionMinBuild
+func startFolderRedirected(packaged, store bool, build uint32) bool {
+	return packaged && (store || build < exclusionMinBuild)
 }
 
 func shortcutsRedirected() bool {
-	return startFolderRedirected(packageFamilyName() != "", windows.RtlGetVersion().BuildNumber)
+	return startFolderRedirected(packageFamilyName() != "", isStoreBuild(), windows.RtlGetVersion().BuildNumber)
 }
 
 // privateShortcutsDir is where Windows keeps the package's private copy of the
