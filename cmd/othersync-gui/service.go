@@ -6598,7 +6598,7 @@ func (a *App) SetIgnore(patterns []string) {
 func (a *App) AutostartSupported() bool { return autostart.Supported() }
 func (a *App) AutostartEnabled() bool   { ok, _ := autostart.Enabled(); return ok }
 func (a *App) SetAutostart(on bool) string {
-	exe, err := os.Executable()
+	exe, err := launchPath()
 	if err != nil {
 		return err.Error()
 	}
