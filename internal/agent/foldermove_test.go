@@ -1428,3 +1428,118 @@ func TestAQuickPassKeepsWhatIsStillToBeSent(t *testing.T) {
 		t.Errorf("deleted %v", d)
 	}
 }
+
+// The server tells Docs and docs apart and has both; this disk has one item for
+// the two. That is no change of capitals: nothing is renamed or deleted on the
+// server, whichever of the two the baseline knows, and the pass ends.
+func TestTwoNamesOnTheServerForOneItemHere(t *testing.T) {
+	for _, tracked := range []string{"both", "the old one"} {
+		for _, pass := range []string{"full", "quick", "poll"} {
+			for _, kind := range []string{"folder", "file"} {
+				t.Run(tracked+", "+pass+", "+kind, func(t *testing.T) {
+					r := newMoveRig(t, 4, nil)
+					if !sameOnDisk(r.abs("Big"), r.abs("BIG")) {
+						t.Skip("this disk keeps the two names apart")
+					}
+					one, two := "Docs", "docs"
+					nodes := map[string]davNode{}
+					if kind == "folder" {
+						nodes["Docs"] = davNode{isDir: true, etag: "D", fileid: "D"}
+						nodes["docs"] = davNode{isDir: true, etag: "d", fileid: "d"}
+						nodes["Docs/a.txt"] = davNode{etag: "Da", body: "same", fileid: "Da"}
+						nodes["docs/a.txt"] = davNode{etag: "da", body: "same", fileid: "da"}
+					} else {
+						one, two = "Docs.txt", "docs.txt"
+						nodes[one] = davNode{etag: "Da", body: "same", fileid: "Da"}
+						nodes[two] = davNode{etag: "da", body: "same", fileid: "da"}
+					}
+					item := two
+					if kind == "folder" {
+						item += "/a.txt"
+					}
+					writeLocal(t, r.p.LocalDir, item, "same")
+					fi, err := os.Stat(r.abs(item))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var rows []engine.BaselineState
+					for rel, node := range nodes {
+						r.f.setNode(rel, node)
+						if tracked != "both" && relUnder(rel, two) {
+							continue
+						}
+						b := engine.BaselineState{Path: rel, IsDir: node.isDir, RemoteETag: node.etag, RemoteFileID: node.fileid}
+						if !node.isDir {
+							sum := sha1.Sum([]byte(node.body))
+							b.LocalSize, b.LocalMTimeNanos, b.ContentSHA1 = fi.Size(), fi.ModTime().UnixNano(), hex.EncodeToString(sum[:])
+						}
+						rows = append(rows, b)
+					}
+					if err := r.st.UpsertBaselineBatch(r.pk, rows); err != nil {
+						t.Fatal(err)
+					}
+					r.touchServer("")
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						for i := 0; i < 3; i++ {
+							if pass == "quick" {
+								_, _ = r.e.SyncPaths(context.Background(), r.p, []string{one, two, item})
+							} else {
+								r.onePass(pass)
+							}
+						}
+						r.full()
+						r.full()
+					}()
+					select {
+					case <-done:
+					case <-time.After(20 * time.Second):
+						t.Fatal("the pass never ends")
+					}
+					for rel, node := range nodes {
+						if got, ok := r.f.node(rel); !ok || got.body != node.body {
+							t.Errorf("%s on the server: %+v (there: %v)", rel, got, ok)
+						}
+					}
+					if r.f.moveCount() > 0 || len(r.f.deletePaths()) > 0 {
+						t.Errorf("MOVEs %v, deleted %v", r.f.moveLog(), r.f.deletePaths())
+					}
+					if b, _ := os.ReadFile(r.abs(item)); string(b) != "same" {
+						t.Errorf("here: %q", b)
+					}
+
+					// The server drops one of them. What is here is the other.
+					for rel := range nodes {
+						if relUnder(rel, one) {
+							r.f.delNode(rel)
+						}
+					}
+					r.touchServer("")
+					r.onePass("poll")
+					r.full()
+					r.full()
+					if b, _ := os.ReadFile(r.abs(item)); string(b) != "same" {
+						t.Errorf("after one was dropped, here: %q", b)
+					}
+					if _, ok := r.f.node(item); !ok {
+						t.Error("the one that stayed was deleted on the server")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestSpellingsThatPointAtEachOther(t *testing.T) {
+	e := &Engine{}
+	later := time.Now().Add(time.Hour)
+	e.setFolderHold("k", "Docs", folderHold{kind: holdSpelling, to: "docs", until: later})
+	e.setFolderHold("k", "docs", folderHold{kind: holdSpelling, to: "Docs", until: later})
+	if h := e.folderHoldsFor("k"); len(h) != 1 {
+		t.Errorf("both held: %+v", h)
+	}
+	if got := e.serverSpelling("k", "Docs/a.txt", false); got != "docs/a.txt" {
+		t.Errorf("spelled %q", got)
+	}
+}

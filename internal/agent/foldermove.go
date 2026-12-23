@@ -102,6 +102,9 @@ func (e *Engine) setFolderHold(pk, from string, h folderHold) {
 	if e.folderHolds[pk] == nil {
 		e.folderHolds[pk] = make(map[string]folderHold)
 	}
+	if back, ok := e.folderHolds[pk][h.to]; ok && back.to == from {
+		delete(e.folderHolds[pk], h.to) // never two that point at each other
+	}
 	e.folderHolds[pk][from] = h
 }
 
@@ -475,13 +478,17 @@ func (e *Engine) noteFolderMoved(p *Pair, m engine.FolderMove, base map[string]e
 // the same folder. Until the server takes the new spelling the folder goes on
 // under the old one: local gets the server's names, so its files sync as ever
 // and nothing in it looks gone.
+//
+// Not when the server has both names, as two folders, or both are synced: then
+// neither is the other respelled.
 func (e *Engine) sendCapitals(ctx context.Context, st *state.Store, p *Pair, base map[string]engine.BaselineState, remote map[string]engine.RemoteState, local map[string]engine.LocalState, out *folderMoves) error {
 	pk := PairKey(p.LocalDir, p.RemoteRoot)
+	seen := make(map[string]bool) // each folder once, so the rounds end
 	for again := true; again; {
 		again = false
 		gone := make(map[string]string) // lower case -> the synced folder not here by that name
 		for x, b := range base {
-			if _, here := local[x]; b.IsDir && !here {
+			if _, here := local[x]; b.IsDir && !here && !seen[x] {
 				gone[strings.ToLower(x)] = x
 			}
 		}
@@ -501,11 +508,15 @@ func (e *Engine) sendCapitals(ctx context.Context, st *state.Store, p *Pair, bas
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			seen[m.From] = true
 			old, onServer := remote[m.From]
 			now, there := remote[m.To]
+			if _, tracked := base[m.To]; tracked || (onServer && there) {
+				e.clearFolderHold(pk, m.From)
+				continue
+			}
 			id := base[m.From].RemoteFileID
 			m.Done = !onServer && there && now.IsDir && id != "" && now.FileID == id
-			m.Taken = there && !m.Done
 			if !onServer && !m.Done {
 				continue // gone from the server too
 			}
@@ -571,9 +582,11 @@ func respell(local map[string]engine.LocalState, from, to string) {
 // serverSpelling is rel as the server spells it, while a change of capitals
 // waits. all includes the ones due for another try.
 func (e *Engine) serverSpelling(pk, rel string, all bool) string {
-	for changed := true; changed; {
+	holds := e.folderHoldsFor(pk)
+	// One round per level of folders at most.
+	for n, changed := len(holds), true; changed && n > 0; n-- {
 		changed = false
-		for from, h := range e.folderHoldsFor(pk) {
+		for from, h := range holds {
 			if h.kind == holdSpelling && (all || !h.due()) && relUnder(rel, h.to) {
 				rel, changed = from+rel[len(h.to):], true
 			}

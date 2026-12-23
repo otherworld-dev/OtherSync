@@ -70,6 +70,22 @@ func (e *Engine) takeServerCapitals(st *state.Store, p *Pair, base map[string]en
 			if !ok || failed[x] {
 				continue
 			}
+			if _, both := base[y]; both {
+				// The server had both names and this disk one item for them. It
+				// dropped one; the item here is the other's now, so only the
+				// record goes. What is in it stays and is compared again.
+				if sameOnDisk(filepath.Join(p.LocalDir, filepath.FromSlash(x)), filepath.Join(p.LocalDir, filepath.FromSlash(y))) {
+					if err := st.DeleteBaselineUnder(pk, x); err != nil {
+						return renamed, false, err
+					}
+					for k := range base {
+						if relUnder(k, x) {
+							delete(base, k)
+						}
+					}
+				}
+				continue
+			}
 			from, to := filepath.Join(p.LocalDir, filepath.FromSlash(x)), filepath.Join(p.LocalDir, filepath.FromSlash(y))
 			if !sameOnDisk(from, to) {
 				continue // not here, or a disk that keeps the two apart

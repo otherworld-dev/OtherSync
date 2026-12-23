@@ -273,6 +273,12 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 	for _, a := range deletes {
 		if a.Kind == engine.ActDeleteRemote {
 			switch {
+			case e.otherCapitals(a.Path):
+				// It looks gone here because the one item this disk has for both
+				// names is listed under the other.
+				slog.Warn("not deleting: the server has two names that are one item here", "path", a.Path)
+				e.Skipped = append(e.Skipped, a.Path)
+				continue
 			case needed.overlaps(a.Path):
 				slog.Warn("keeping the server's old copy: its new place has not been accepted yet", "path", a.Path)
 				e.Skipped = append(e.Skipped, a.Path)
