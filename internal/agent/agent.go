@@ -5796,6 +5796,39 @@ func (e *Engine) stopWatcher(key string) {
 	e.stopLanePair(key) // its large transfers too, before the folder goes
 }
 
+// StopFolders stops every folder's watcher and waits for the passes already
+// under way to finish. It reports false if one was still going when the
+// timeout ran out. Watchers start again with the next ReloadPairs unless the
+// pair gate holds them, so a caller about to change what the folders are (the
+// switch to virtual files, clearing a folder) closes the gate first: a pass
+// still running then would read the change as the user's own deletions.
+func (e *Engine) StopFolders(timeout time.Duration) bool {
+	e.watchMu.Lock()
+	keys := make([]string, 0, len(e.watchers))
+	for k := range e.watchers {
+		keys = append(keys, k)
+	}
+	// Including watchers stopped a moment ago whose pass hasn't ended yet.
+	dones := make([]chan struct{}, 0, len(e.watchDone))
+	for _, d := range e.watchDone {
+		dones = append(dones, d)
+	}
+	e.watchMu.Unlock()
+	for _, k := range keys {
+		e.stopWatcher(k)
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for _, d := range dones {
+		select {
+		case <-d:
+		case <-deadline.C:
+			return false
+		}
+	}
+	return true
+}
+
 // stopWatcherSync cancels a pair's watcher AND waits for its goroutine — hence
 // any in-flight sync — to fully exit, so the caller can mutate the folder (e.g.
 // move it) with no sync racing it and misreading the change. The watch loop runs
