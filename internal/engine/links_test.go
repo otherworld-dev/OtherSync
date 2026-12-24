@@ -50,6 +50,12 @@ func TestLocalScanLeavesLinksOut(t *testing.T) {
 	if len(got) != 2 || !got["docs"].IsDir || got["docs/a.txt"].Size != 1 {
 		t.Errorf("scan = %v, want docs and docs/a.txt", got)
 	}
+	for _, scope := range []string{"docs/elsewhere", "docs/elsewhere/deep"} {
+		got, links, err := LocalScanLinks(root, scope, nil)
+		if err != nil || len(got) != 0 || !reflect.DeepEqual(links, []string{"docs/elsewhere"}) {
+			t.Errorf("scan of %s = %v, links %v, %v, want only the link", scope, got, links, err)
+		}
+	}
 }
 
 // The sync folder may itself be a link (kept on another drive): that is the
