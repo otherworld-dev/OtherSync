@@ -857,8 +857,19 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 	// Live folders only. A virtual-files account runs no folder passes, and its
 	// Settings page has no Resume button, so a pause left from before the switch
 	// would sit on the line with no way to clear it.
+	// A folder still waiting to leave virtual files counts too: its button is on
+	// the same page.
+	finishing := ""
 	in.Frozen, in.FrozenID = countFrozen(engines, func(ne *nowEngine) int {
 		n := len(ne.eng.FrozenViews())
+		if len(ne.mounts) == 0 {
+			switch held := a.heldStatus(ne.id); {
+			case held == msgHeld:
+				n++
+			case held != "" && ne.id == in.ShownAccount:
+				finishing = held
+			}
+		}
 		if n == 0 {
 			return 0 // the usual case: no need to read the account's settings
 		}
@@ -874,6 +885,9 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 	var wait time.Duration
 	in.Working, wait = quietWorking(in.Working, engines[0].since, now)
 	soonest(&in.revealIn, wait)
+	if finishing != "" {
+		in.Working = finishing
+	}
 	if p := shown.Progress(); p.Active && len(p.Clones) > 0 {
 		chosen := 0
 		for _, c := range p.Clones {

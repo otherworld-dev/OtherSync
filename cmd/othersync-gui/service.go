@@ -5267,6 +5267,9 @@ func (a *App) ListAccounts() []AccountEntryDTO {
 		e.SyncMode, _ = a.modeOf(ac.ID)
 		e.Switching, e.SwitchDone, e.SwitchTotal = a.jobProgress(ac.ID)
 		e.StillVirtual = a.liveHold(ac.ID)
+		if e.StillVirtual != "" && e.Status == "Up to date" {
+			e.Status = a.heldStatus(ac.ID)
+		}
 		out = append(out, e)
 	}
 	return out

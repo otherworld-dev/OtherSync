@@ -832,6 +832,9 @@ func TestRootNotGivenUpStaysHeld(t *testing.T) {
 			if why := r.holdFolder("b", root); !strings.Contains(why, c.want) {
 				t.Errorf("held because %q, want %q in it", why, c.want)
 			}
+			if in := r.gatherNow(r.eng, AttentionInfo{}, time.Now()); in.Frozen != 1 || in.FrozenID != "b" || r.heldStatus("b") != msgHeld {
+				t.Errorf("the flyout counts %d folders to look at (account %q), status %q", in.Frozen, in.FrozenID, r.heldStatus("b"))
+			}
 			c.mend(r, root)
 			if msg := r.SetSyncMode("acct:b\nlive-finish"); msg != "" {
 				t.Fatal(msg)
@@ -841,6 +844,9 @@ func TestRootNotGivenUpStaysHeld(t *testing.T) {
 			}
 			if why := r.holdFolder("b", root); why != "" {
 				t.Errorf("trying again left it held: %s", why)
+			}
+			if in := r.gatherNow(r.eng, AttentionInfo{}, time.Now()); in.Frozen != 0 || r.heldStatus("b") != "" {
+				t.Errorf("still counted once finished: %d, %q", in.Frozen, r.heldStatus("b"))
 			}
 		})
 	}

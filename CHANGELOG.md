@@ -18,7 +18,7 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   others syncing. After updating every account keeps the choice you had.
 - After going back to live files a folder only starts syncing once the last
   online-only file in it has been turned back. The account's page says when it is
-  waiting and has a button to finish it.
+  waiting and has a button to finish it, and the flyout says so too.
 - New sign-ins show as OtherSync rather than Nimbo under Settings → Security in
   Nextcloud. Existing ones keep the old name until you sign in again.
 - The command line tool is now othersync rather than nimbo.

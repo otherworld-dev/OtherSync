@@ -71,6 +71,24 @@ func (a *App) liveHold(id string) string {
 	return why
 }
 
+const (
+	msgHeld      = "Not syncing yet"
+	msgFinishing = "Finishing the switch to live files…"
+)
+
+// heldStatus is the status of an account whose folders wait for its old
+// virtual-files root, or "". Its engine has nothing to do meanwhile and calls
+// that "Up to date".
+func (a *App) heldStatus(id string) string {
+	if a.liveHold(id) == "" {
+		return ""
+	}
+	if j := a.jobOf(id); j != nil && j.kind == jobFinish {
+		return msgFinishing
+	}
+	return msgHeld
+}
+
 const msgUnreadableHeld = "This account's settings couldn't be read, so its folders are held back."
 
 // leftVirtualRoots lists the roots that accounts on live files, other than
@@ -275,6 +293,11 @@ func (a *App) convertBack(ctx context.Context, id, root string, progress func(do
 		return errors.New("Windows couldn't open it as a virtual folder. If another sync app uses it, stop that first, then try again.")
 	}
 	defer cfapi.Disconnect(root, key)
+	// Registering it again made Windows ask for its listing afresh. Without
+	// this nobody can open the folder if a file below stops the conversion.
+	if err := cfapi.MarkDirPopulated(root); err != nil {
+		slog.Warn("could not mark the folder as listed", "root", root, "err", err)
+	}
 	// Twice, since a file opened during the first pass is skipped by it.
 	for pass := 0; pass < 2; pass++ {
 		if plan, err = vfs.ScanRevert(root, nil); err != nil || plan.Total() == 0 {
