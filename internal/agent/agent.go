@@ -5254,7 +5254,7 @@ func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (stat
 	pruneDeadBaselines(st, pk, base, remote, local)
 	// nil base: this remote map is stat-built (not a subtree listing), so it must
 	// never stamp dir etags — only failure-dirtying applies inside applyPlan.
-	stats, err := e.applyPlan(ctx, st, p, actions, remote, nil, false) // scoped/delta — merge blocks, don't clear
+	stats, err = e.applyPlan(ctx, st, p, actions, remote, nil, false) // scoped/delta — merge blocks, don't clear
 	if newDirs && err == nil {
 		e.TriggerSync() // fetch what the new folders hold now, not at the next poll
 	}
