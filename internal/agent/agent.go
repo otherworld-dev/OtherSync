@@ -69,6 +69,7 @@ type Engine struct {
 	// means the state could not be READ — distinct from an empty set, which
 	// means "nothing is frozen". See guardStateUnavailable.
 	guard atomic.Pointer[config.GuardStates]
+	stops guardStops // passes a data-loss guard refused (guardstop.go)
 	// pairGate holds folders back from syncing (see SetPairGate).
 	pairGate atomic.Pointer[func(localDir string) string]
 
@@ -2927,7 +2928,9 @@ func (e *Engine) SetStatusFunc(f func(string)) { e.onStatus = f }
 
 func (e *Engine) status(s string) {
 	if s == "Up to date" {
-		if w := e.laneStatus(); w != "" {
+		if w := e.guardStatus(); w != "" {
+			s = w // a guard still has a folder stopped or paused (guardstop.go)
+		} else if w := e.laneStatus(); w != "" {
 			s = w // large files still transferring outside the pass (lanejobs.go)
 		} else if w := e.busyStatus(); w != "" {
 			s = w // an upload is still waiting on a program (see inuse.go)
@@ -4766,7 +4769,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	if remoteDeletes > 0 && localRootVanished(p.LocalDir) {
 		slog.Error("data-loss guard: refusing to delete server files while the local folder is missing or empty",
 			"local", p.LocalDir, "remote_deletes", remoteDeletes)
-		e.status("Sync stopped — local folder missing")
+		e.noteGuardStop(p, "Sync stopped — local folder missing", actions)
 		// Surface it: this halts syncing, so the user needs to see why (throttled,
 		// since it would otherwise re-trip on every sync while the folder is gone).
 		e.toastGuardTripped()
@@ -4782,7 +4785,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		if total, err := st.BaselineCount(PairKey(p.LocalDir, p.RemoteRoot)); err == nil && bulkDeleteGuardTrips(remoteDeletes, total) {
 			slog.Error("data-loss guard: refusing a bulk server deletion",
 				"local", p.LocalDir, "remote_deletes", remoteDeletes, "known_files", total)
-			e.status("Sync stopped — too many deletions")
+			e.noteGuardStop(p, "Sync stopped — too many deletions", actions)
 			e.toastGuardTripped()
 			return transfer.Stats{}, fmt.Errorf("aborting sync: this pass would delete %d of %d file(s) on the server (%d%%) — refusing a bulk deletion to protect your Nextcloud data. If the sync folder moved or unmounted, restore it; if you really meant this, delete from the Nextcloud web UI, or remove and re-add the sync", remoteDeletes, total, remoteDeletes*100/total)
 		}

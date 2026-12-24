@@ -50,6 +50,9 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - When a file here and a folder on the server had the same name, the folder could be
   deleted on the server if it was empty. It is now made here, beside your file's
   conflicted copy.
+- The flyout keeps saying that syncing has stopped, or that a folder is paused for
+  review, for as long as it is true. The next quiet check used to put "Up to date"
+  over it.
 
 ## [0.5.0] - 2026-12-02
 

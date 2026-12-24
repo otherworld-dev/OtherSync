@@ -64,6 +64,7 @@ func (e *Engine) notePairResult(p Pair, err error) {
 // forgetPairHealth drops a pair's record — for when the pair itself goes, so a
 // removed folder cannot linger in the UI as permanently broken.
 func (e *Engine) forgetPairHealth(key string) {
+	e.forgetGuardStop(key)
 	s := e.pairHealth()
 	s.mu.Lock()
 	defer s.mu.Unlock()
