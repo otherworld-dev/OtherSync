@@ -53,6 +53,10 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - The flyout keeps saying that syncing has stopped, or that a folder is paused for
   review, for as long as it is true. The next quiet check used to put "Up to date"
   over it.
+- A folder link (junction or symlink) inside a sync folder is now left alone. With
+  live files it failed on every sync and was renamed to a conflicted copy, and with
+  virtual files it went to the server as an empty folder.
+- A folder that came back in a quick sync could be missing some of its files.
 
 ## [0.5.0] - 2026-12-02
 
