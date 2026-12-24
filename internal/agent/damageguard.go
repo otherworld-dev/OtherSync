@@ -166,11 +166,14 @@ func (e *Engine) freezePair(p Pair, f config.Freeze) error {
 		return err
 	}
 	_ = e.reloadGuardState()
-	e.status("Sync paused — needs review")
+	e.status(frozenStatus)
 	e.toastFrozen(p.LocalDir, f.Reason)
 	slog.Error("damage guard: pausing folder", "local", p.LocalDir, "reason", f.Reason)
 	return nil
 }
+
+// frozenStatus is the status line while a folder is paused for review.
+const frozenStatus = "Sync paused — needs review"
 
 // toastFrozen surfaces a freeze to the desktop.
 //

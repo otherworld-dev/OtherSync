@@ -231,7 +231,7 @@ func ScanView(localDir string, remote engine.RemoteListing, skip func(rel string
 			}
 			return nil
 		}
-		if d.IsDir() {
+		if d.IsDir() || engine.IsLinkEntry(d) {
 			return nil
 		}
 		fi, ierr := d.Info()

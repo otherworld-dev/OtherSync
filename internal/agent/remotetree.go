@@ -5,6 +5,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // localFolderNeeds walks localDir (local disk only) and returns, lower-cased,
@@ -46,7 +48,7 @@ func localFolderNeeds(localDir string, skip func(string) bool) (map[string]bool,
 			}
 			return nil
 		}
-		if d.IsDir() {
+		if d.IsDir() || engine.IsLinkEntry(d) {
 			return nil
 		}
 		for dir := path.Dir(rel); dir != "." && dir != ""; dir = path.Dir(dir) {

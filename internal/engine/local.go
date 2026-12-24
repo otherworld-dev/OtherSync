@@ -32,20 +32,34 @@ func LocalScanScoped(root, scope string) (map[string]LocalState, error) {
 // goroutine, in order, so implementations need no locking of their own — but
 // they must be fast, since they run once per file.
 func LocalScanProgress(root, scope string, progress func(files int)) (map[string]LocalState, error) {
+	out, _, err := LocalScanLinks(root, scope, progress)
+	return out, err
+}
+
+// LocalScanLinks is LocalScanProgress that also returns the links it left out
+// (see links.go), which the caller must keep out of the server's side too. A
+// root that is itself a link is walked.
+func LocalScanLinks(root, scope string, progress func(files int)) (states map[string]LocalState, links []string, err error) {
 	info, err := os.Stat(root)
 	if err != nil {
-		return nil, fmt.Errorf("local root %q: %w", root, err)
+		return nil, nil, fmt.Errorf("local root %q: %w", root, err)
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("local root %q is not a directory", root)
+		return nil, nil, fmt.Errorf("local root %q is not a directory", root)
 	}
 
 	walkRoot := root
 	if scope = strings.Trim(filepath.ToSlash(scope), "/"); scope != "" {
 		walkRoot = filepath.Join(root, filepath.FromSlash(scope))
 		if fi, serr := os.Stat(walkRoot); serr != nil || !fi.IsDir() {
-			return make(map[string]LocalState), nil
+			return make(map[string]LocalState), nil, nil
 		}
+	}
+
+	// A walk starting at a link sees the link and nothing in it. Ending the path
+	// in a separator starts it in what the link leads to.
+	if fi, lerr := os.Lstat(walkRoot); lerr == nil && IsLink(fi) {
+		walkRoot += string(filepath.Separator)
 	}
 
 	out := make(map[string]LocalState)
@@ -69,6 +83,10 @@ func LocalScanProgress(root, scope string, progress func(files int)) (map[string
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if IsLinkEntry(d) {
+			links = append(links, rel)
+			return nil
+		}
 
 		fi, err := d.Info()
 		if err != nil {
@@ -85,9 +103,9 @@ func LocalScanProgress(root, scope string, progress func(files int)) (map[string
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("walk local root: %w", err)
+		return nil, nil, fmt.Errorf("walk local root: %w", err)
 	}
-	return out, nil
+	return out, links, nil
 }
 
 // isIgnoredName reports whether a file/dir name should be excluded from sync.
