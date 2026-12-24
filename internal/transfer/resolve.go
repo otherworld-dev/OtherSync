@@ -374,11 +374,23 @@ func (e *Executor) resolveConflict(ctx context.Context, a engine.Action) (res re
 // resolveTypeConflict handles a file↔directory change by renaming the local item
 // aside (as a conflicted copy) and clearing the baseline, so the next reconcile
 // brings the remote version down fresh and uploads the aside copy as new.
+//
+// A folder on the server is made here at once. The pass goes on to record every
+// folder it listed as synced, and one that is recorded but not here reads next
+// time as the user deleting it: an empty one was deleted on the server. Its row
+// has no etag, so what it holds is still listed and fetched.
 func (e *Executor) resolveTypeConflict(rel string) error {
 	if _, err := SetAsideAsConflict(e.LocalRoot, rel); err != nil {
 		return err
 	}
-	return e.deleteBaseline(rel)
+	r, ok := e.Remote[rel]
+	if !ok || !r.IsDir {
+		return e.deleteBaseline(rel)
+	}
+	if err := os.MkdirAll(e.localPath(rel), 0o755); err != nil {
+		return errors.Join(err, e.deleteBaseline(rel))
+	}
+	return e.saveDirBaseline(rel, "", r.FileID, r.MountRoot)
 }
 
 // keepBoth preserves both versions: the local file is set aside as a "conflicted

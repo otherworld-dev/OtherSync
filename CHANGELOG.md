@@ -47,6 +47,9 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - Linux: app windows open the app rather than staying on the loading screen, links
   to other sites open in your browser, the flyout opens beside the panel and from
   the tray menu, and signing in says what to do when there is no password store.
+- When a file here and a folder on the server had the same name, the folder could be
+  deleted on the server if it was empty. It is now made here, beside your file's
+  conflicted copy.
 
 ## [0.5.0] - 2026-12-02
 
