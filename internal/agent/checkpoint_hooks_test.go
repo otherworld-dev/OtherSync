@@ -121,7 +121,8 @@ func (f *fakeDAV) putBody(p string) string {
 	return f.puts[p]
 }
 
-func (f *fakeDAV) setNode(p string, n davNode)     { f.mu.Lock(); f.nodes[p] = n; f.mu.Unlock() }
+func (f *fakeDAV) setNode(p string, n davNode) { f.mu.Lock(); f.nodes[p] = n; f.mu.Unlock() }
+
 // nodeNames lists every path the fake server holds.
 func (f *fakeDAV) nodeNames() []string {
 	f.mu.Lock()

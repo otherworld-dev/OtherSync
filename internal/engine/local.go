@@ -50,6 +50,9 @@ func LocalScanLinks(root, scope string, progress func(files int)) (states map[st
 
 	walkRoot := root
 	if scope = strings.Trim(filepath.ToSlash(scope), "/"); scope != "" {
+		if link, ok := NewLinks(root).Find(scope); ok {
+			return make(map[string]LocalState), []string{link}, nil
+		}
 		walkRoot = filepath.Join(root, filepath.FromSlash(scope))
 		if fi, serr := os.Stat(walkRoot); serr != nil || !fi.IsDir() {
 			return make(map[string]LocalState), nil, nil
