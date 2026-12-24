@@ -87,7 +87,7 @@ func (e *Engine) SyncFirst(abs string) SyncFirstResult {
 			". Review it in Settings and resume if this was expected."}
 	}
 	ig := e.ignoreFor(p)
-	if rel != "" && (ig.Match(rel) || e.blacklisted(abs)) {
+	if rel != "" && (skipLinks(ig, engine.NewLinks(p.LocalDir))(rel) || e.blacklisted(abs)) {
 		return SyncFirstResult{Kind: SyncFirstNotSynced}
 	}
 	fi, err := os.Stat(abs)
@@ -248,6 +248,9 @@ func (e *Engine) localPending(p Pair, pk, rel string, ig *engine.Ignore, l *lane
 		}
 		if r = filepath.ToSlash(r); r == "." {
 			return nil // the sync folder itself has no row and nothing to send
+		}
+		if engine.IsLinkEntry(d) {
+			return nil // a link inside a sync folder is not synced
 		}
 		if ig.Match(r) {
 			if d.IsDir() {

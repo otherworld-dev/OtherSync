@@ -42,7 +42,7 @@ var defaultIgnore = []string{
 //     exclusion is handled by also testing every ancestor segment.
 type Ignore struct {
 	patterns []string
-	exact    []string // whole pair-relative paths, subtree included — see AddExact
+	exact    map[string]struct{} // whole pair-relative paths, subtree included — see AddExact
 }
 
 // AddExact excludes exactly the given pair-relative paths and everything under
@@ -55,7 +55,10 @@ func (ig *Ignore) AddExact(rels ...string) {
 	}
 	for _, r := range rels {
 		if r = strings.Trim(r, "/"); r != "" {
-			ig.exact = append(ig.exact, r)
+			if ig.exact == nil {
+				ig.exact = map[string]struct{}{}
+			}
+			ig.exact[r] = struct{}{}
 		}
 	}
 }
@@ -79,14 +82,12 @@ func (ig *Ignore) Match(rel string) bool {
 	if ig == nil || rel == "" {
 		return false
 	}
-	for _, x := range ig.exact {
-		if rel == x || strings.HasPrefix(rel, x+"/") {
-			return true
-		}
-	}
 	parts := strings.Split(rel, "/")
 	for i := 1; i <= len(parts); i++ {
 		ancestor := strings.Join(parts[:i], "/")
+		if _, ok := ig.exact[ancestor]; ok {
+			return true
+		}
 		base := parts[i-1]
 		for _, p := range ig.patterns {
 			if matchPattern(p, ancestor, base) {

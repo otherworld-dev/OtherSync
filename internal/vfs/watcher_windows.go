@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/engine"
 	"github.com/otherworld-dev/othersync/internal/psquote"
 	"github.com/otherworld-dev/othersync/internal/transfer"
 	"github.com/otherworld-dev/othersync/internal/transport"
@@ -72,6 +73,7 @@ type Watcher struct {
 	blockedNames map[string]bool
 	remoteRoot   string // files-root-relative remote path ("" = account root)
 	ops          Ops
+	links        map[string]bool // links seen here, lower-cased paths (links_windows.go); guarded by mu
 	handle       windows.Handle
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -664,6 +666,9 @@ func (w *Watcher) moveSourceFromChildren(newDir string, candidates []string) (st
 	_ = filepath.WalkDir(newDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == newDir {
 			return nil // an unreadable entry proves nothing; keep looking
+		}
+		if engine.IsLinkEntry(d) {
+			return nil // its identity would be that of whatever it leads to
 		}
 		rel, rerr := filepath.Rel(newDir, p)
 		if rerr != nil {
@@ -1632,6 +1637,10 @@ func (w *Watcher) pruneVanished(full string) bool {
 			dirs = append(dirs, p)
 			return nil
 		}
+		if engine.IsLinkEntry(d) {
+			_ = os.Remove(p) // the link itself; what it leads to is not touched
+			return nil
+		}
 		if mod, merr := cfPlaceholderModified(p); merr != nil || mod {
 			keep = append(keep, p)
 			return nil
@@ -1960,6 +1969,9 @@ func (w *Watcher) handleChange(path string) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return // vanished (temp file) — deletions handled separately
+	}
+	if w.noteLink(path, info) {
+		return
 	}
 	ch, err := cfInspect(path)
 	if err != nil {
@@ -2494,6 +2506,9 @@ func (w *Watcher) handleDelete(path string) {
 	if w.isSuppressed(path) {
 		return // we removed this ourselves during down-sync; already gone server-side
 	}
+	if _, err := os.Lstat(path); err != nil && w.linkGone(path) {
+		return
+	}
 	if w.recentlyMoved(path) {
 		w.ops.Log("vfs delete %s skipped: it was moved, not deleted", w.remoteFor(path))
 		return
@@ -2858,6 +2873,10 @@ func (w *Watcher) handleRename(oldPath, newPath string) {
 		return
 	}
 	w.clearBlocked(oldPath) // a name-collision refusal ends with the name; a new file under it is news again
+	if w.isLink(newPath) {
+		w.linkGone(oldPath) // the server's item of the old name, if any, is not this one
+		return
+	}
 	// A rename cannot change dir-ness, so the destination (which exists) settles
 	// it for both ends. Each end is encoded independently: renaming notes.txt to
 	// .htaccess is a MOVE from the raw name to the escaped one.
@@ -3160,7 +3179,7 @@ func (w *Watcher) unsyncedContent(path string) bool {
 // run before its baseline has arrived under the new name.
 func (w *Watcher) repointTree(dir string) (pairs [][2]string, pending []string) {
 	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || p == dir || w.ctx.Err() != nil {
+		if err != nil || p == dir || w.ctx.Err() != nil || engine.IsLinkEntry(d) {
 			return nil
 		}
 		fi, ierr := d.Info()
@@ -3455,6 +3474,10 @@ func (w *Watcher) reconcileDir(rel, knownETag string) bool {
 			continue
 		}
 		full := filepath.Join(localDir, name)
+		if engine.IsLinkEntry(e) {
+			w.isLink(full) // remember it, for when it goes
+			continue       // whatever the server has of that name waits until then
+		}
 		r, inRemote := remoteByName[nameKey(serverName(e))]
 		if !inRemote {
 			// Local has it, server doesn't. Only touch an in-sync placeholder
@@ -4124,6 +4147,10 @@ func (w *Watcher) salvage(full string) (kept bool, err error) {
 		}
 		if d.IsDir() {
 			dirs = append(dirs, p)
+			return nil
+		}
+		if engine.IsLinkEntry(d) {
+			kept = true // the user's own; goes with the copy
 			return nil
 		}
 		fi, ierr := d.Info()

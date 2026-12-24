@@ -122,6 +122,17 @@ func (f *fakeDAV) putBody(p string) string {
 }
 
 func (f *fakeDAV) setNode(p string, n davNode)     { f.mu.Lock(); f.nodes[p] = n; f.mu.Unlock() }
+// nodeNames lists every path the fake server holds.
+func (f *fakeDAV) nodeNames() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.nodes))
+	for p := range f.nodes {
+		out = append(out, p)
+	}
+	return out
+}
+
 func (f *fakeDAV) delNode(p string)                { f.mu.Lock(); delete(f.nodes, p); f.mu.Unlock() }
 func (f *fakeDAV) setFailPF(dir string, code int)  { f.mu.Lock(); f.failPF[dir] = code; f.mu.Unlock() }
 func (f *fakeDAV) clearFailPF(dir string)          { f.mu.Lock(); delete(f.failPF, dir); f.mu.Unlock() }
