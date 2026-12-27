@@ -485,6 +485,16 @@
   </div>
 {/if}
 
+{#if acct.notMounted}
+  <!-- Virtual files with no folder connected: another account uses it, or none
+       could be found. Nothing in it syncs or opens until that is sorted. -->
+  <div class="freeze" role="status">
+    <div class="freezehead">⚠ Not syncing</div>
+    <p class="freezewhy">{acct.notMounted}</p>
+    <p class="freezewhat">Nothing was changed. Files that are only on the server can't be opened from this folder until it is syncing again.</p>
+  </div>
+{/if}
+
 {#if readOnly}
   <p class="fhint ronote">This account isn't syncing right now. Sign in again to change its folders or file availability.</p>
 {:else}

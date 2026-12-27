@@ -858,13 +858,16 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 	// Settings page has no Resume button, so a pause left from before the switch
 	// would sit on the line with no way to clear it.
 	// A folder still waiting to leave virtual files counts too: its button is on
-	// the same page.
+	// the same page. So does one another account uses, in either mode: its page
+	// says which.
 	finishing := ""
 	in.Frozen, in.FrozenID = countFrozen(engines, func(ne *nowEngine) int {
 		n := len(ne.eng.FrozenViews())
 		if len(ne.mounts) == 0 {
 			switch held := a.heldStatus(ne.id); {
-			case held == msgHeld:
+			case held == msgNotSyncing:
+				return 1 // its page says why, whatever its mode
+			case held == msgHeld, held == msgFolderHeld:
 				n++
 			case held != "" && ne.id == in.ShownAccount:
 				finishing = held

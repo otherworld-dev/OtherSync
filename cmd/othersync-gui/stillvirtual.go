@@ -72,15 +72,61 @@ func (a *App) liveHold(id string) string {
 }
 
 const (
-	msgHeld      = "Not syncing yet"
-	msgFinishing = "Finishing the switch to live files…"
+	msgHeld       = "Not syncing yet"
+	msgFinishing  = "Finishing the switch to live files…"
+	msgNotSyncing = "Not syncing"
+	msgFolderHeld = "A folder isn't syncing"
 )
 
-// heldStatus is the status of an account whose folders wait for its old
-// virtual-files root, or "". Its engine has nothing to do meanwhile and calls
-// that "Up to date".
+// notMounted is why an account on virtual files has no folder connected, or "".
+// Until it has one nothing syncs and its online-only files can't be opened.
+func (a *App) notMounted(id string) string {
+	why := a.mountRefusal(id)
+	if why == "" || a.accountMounted(id) {
+		return ""
+	}
+	if mode, err := a.modeOf(id); err != nil || mode != config.ModeOnDemand {
+		return ""
+	}
+	return why
+}
+
+// folderShared reports whether an account on live files has a folder that is
+// held back because another account uses it (syncClashFor, asked once for all
+// of its folders since the flyout wants to know every time it is drawn).
+func (a *App) folderShared(id string) bool {
+	if mode, err := a.modeOf(id); err != nil || mode != config.ModeLive {
+		return false
+	}
+	d, st, ok := accountsAndDirs()
+	if !ok || len(st.Accounts) < 2 {
+		return false
+	}
+	pairs, _ := d.WithAccount(id).LoadPairs()
+	if len(pairs) == 0 {
+		return false
+	}
+	others := activeAccountFolders(d, st, id, a.modeOf)
+	for _, p := range pairs {
+		if folderClash(p.LocalDir, others) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// heldStatus is the status of an account that isn't syncing all it should: its
+// folders wait for its old virtual-files root, or another account uses one of
+// them. "" for any other. Its engine has nothing to do meanwhile and calls that
+// "Up to date".
 func (a *App) heldStatus(id string) string {
 	if a.liveHold(id) == "" {
+		switch {
+		case a.notMounted(id) != "":
+			return msgNotSyncing
+		case a.folderShared(id):
+			return msgFolderHeld
+		}
 		return ""
 	}
 	if j := a.jobOf(id); j != nil && j.kind == jobFinish {

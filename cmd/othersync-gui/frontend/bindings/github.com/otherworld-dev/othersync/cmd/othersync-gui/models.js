@@ -234,6 +234,15 @@ export class AccountEntryDTO {
              */
             this["stillVirtual"] = "";
         }
+        if (!("notMounted" in $$source)) {
+            /**
+             * NotMounted says why an account on virtual files has no folder connected,
+             * so that nothing in it syncs or opens ("" = it is connected).
+             * @member
+             * @type {string}
+             */
+            this["notMounted"] = "";
+        }
 
         Object.assign(this, $$source);
     }

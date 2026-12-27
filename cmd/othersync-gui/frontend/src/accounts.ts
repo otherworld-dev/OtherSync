@@ -26,6 +26,8 @@ export type AccountEntry = {
   // Why a live account's folder isn't syncing yet: it still holds virtual
   // files ("" = it doesn't). "finish" is turning them back.
   stillVirtual: string;
+  // Why a virtual-files account has no folder connected ("" = it has).
+  notMounted: string;
 };
 
 export type AppPage = "sync" | "exclusions" | "appearance" | "general";

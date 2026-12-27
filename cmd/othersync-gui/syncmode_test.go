@@ -852,6 +852,55 @@ func TestRootNotGivenUpStaysHeld(t *testing.T) {
 	}
 }
 
+// An account that isn't syncing because another one uses its folder says so
+// rather than "Up to date", on its page and in the flyout, until it is sorted.
+func TestAccountHeldByAnothersFolderSaysSo(t *testing.T) {
+	for _, c := range []struct{ name, mode, want string }{
+		{"virtual files, not connected", "ondemand", msgNotSyncing},
+		{"live files, one folder held", "live", msgFolderHeld},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newModeRig(t)
+			root := filepath.Join(r.home, "bob")
+			b := r.d.WithAccount("b")
+			if err := b.UpdateAccountState(func(s *config.AccountState) { s.SyncMode, s.BaseDir = c.mode, root }); err != nil {
+				t.Fatal(err)
+			}
+			if c.mode == "live" {
+				_ = b.SavePairs([]config.SyncPair{{LocalDir: root}})
+			} else {
+				r.refuseMount("b", "Used by amy.")
+			}
+			_ = r.d.WithAccount("a").SavePairs([]config.SyncPair{{LocalDir: filepath.Join(root, "x"), RemoteRoot: "x"}})
+			_ = r.d.WithAccount("a").SetAccountSyncMode("live")
+			entry := func() AccountEntryDTO {
+				e := AccountEntryDTO{ID: "b", Status: "Up to date"}
+				r.sayHeld(&e)
+				return e
+			}
+			e := entry()
+			if e.Status != c.want || (e.NotMounted != "") != (c.mode == "ondemand") {
+				t.Errorf("status %q, not mounted because %q", e.Status, e.NotMounted)
+			}
+			// Both accounts' folders overlap, so on live files both are held.
+			if in := r.gatherNow(r.eng, AttentionInfo{}, time.Now()); in.Frozen == 0 {
+				t.Error("the flyout says nothing about it")
+			}
+
+			_ = r.d.WithAccount("a").SavePairs(nil)
+			if c.mode == "ondemand" {
+				r.addMount(root, &odMount{accountID: "b"})
+			}
+			if e := entry(); e.Status != "Up to date" || e.NotMounted != "" {
+				t.Errorf("once sorted: status %q, not mounted because %q", e.Status, e.NotMounted)
+			}
+			if in := r.gatherNow(r.eng, AttentionInfo{}, time.Now()); in.Frozen != 0 {
+				t.Errorf("once sorted the flyout still counts %d", in.Frozen)
+			}
+		})
+	}
+}
+
 // A policy forcing live doesn't make it the user's choice: nothing is converted
 // until they say so, and until then nothing syncs.
 func TestPolicyLiveWaitsForTheUser(t *testing.T) {

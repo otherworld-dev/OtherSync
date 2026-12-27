@@ -5223,6 +5223,9 @@ type AccountEntryDTO struct {
 	// StillVirtual says why an account on live files has a folder that isn't
 	// syncing yet because it still holds virtual files ("" = it has none).
 	StillVirtual string `json:"stillVirtual"`
+	// NotMounted says why an account on virtual files has no folder connected,
+	// so that nothing in it syncs or opens ("" = it is connected).
+	NotMounted string `json:"notMounted"`
 }
 
 // accountEntry builds one account's list entry. The engine-derived fields
@@ -5266,13 +5269,21 @@ func (a *App) ListAccounts() []AccountEntryDTO {
 		e := accountEntry(ac, st.Accounts, def.ID, a.acctStatus[ac.ID], eng)
 		e.SyncMode, _ = a.modeOf(ac.ID)
 		e.Switching, e.SwitchDone, e.SwitchTotal = a.jobProgress(ac.ID)
-		e.StillVirtual = a.liveHold(ac.ID)
-		if e.StillVirtual != "" && e.Status == "Up to date" {
-			e.Status = a.heldStatus(ac.ID)
-		}
+		a.sayHeld(&e)
 		out = append(out, e)
 	}
 	return out
+}
+
+// sayHeld puts on an account's entry why it isn't syncing, if it is held back.
+func (a *App) sayHeld(e *AccountEntryDTO) {
+	e.StillVirtual = a.liveHold(e.ID)
+	e.NotMounted = a.notMounted(e.ID)
+	if e.Status == "Up to date" {
+		if held := a.heldStatus(e.ID); held != "" {
+			e.Status = held
+		}
+	}
 }
 
 // SwitchAccount makes the given account the primary one — the account the
