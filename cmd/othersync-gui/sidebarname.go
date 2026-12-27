@@ -132,7 +132,7 @@ func (a *App) applySidebarLabel(id string) {
 		}
 		slog.Info("renamed the folder's sidebar entry", "dir", dir, "name", label)
 	}
-	if a.GetSyncMode() != "ondemand" {
+	if !a.cloudAccounts()[id] {
 		a.syncSidebar() // rewrites its entry: the recorded name no longer matches
 	}
 }
@@ -165,13 +165,14 @@ func (a *App) SetAccountSidebarShown(id string, shown bool) string {
 	if !a.sidebarWanted() {
 		return "" // nothing is shown while the sidebar option is off
 	}
-	if a.GetSyncMode() == "ondemand" {
+	cloud := a.cloudAccounts()
+	if cloud[id] {
 		if err := a.pinCloudRoots("", true); err != nil {
 			return err.Error()
 		}
 		return ""
 	}
-	if err := a.applySidebarEntries(); err != nil {
+	if err := a.applySidebarEntries(cloud); err != nil {
 		return err.Error()
 	}
 	return ""

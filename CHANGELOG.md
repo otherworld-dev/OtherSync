@@ -13,6 +13,12 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 
 ### Changed
 
+- Live or virtual files is now chosen for each account, on that account's page in
+  Settings, rather than once for the whole app. Switching one account leaves the
+  others syncing. After updating every account keeps the choice you had.
+- After going back to live files a folder only starts syncing once the last
+  online-only file in it has been turned back. The account's page says when it is
+  waiting and has a button to finish it, and the flyout says so too.
 - New sign-ins show as OtherSync rather than Nimbo under Settings → Security in
   Nextcloud. Existing ones keep the old name until you sign in again.
 - The command line tool is now othersync rather than nimbo.
@@ -51,6 +57,9 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - Linux: app windows open the app rather than staying on the loading screen, links
   to other sites open in your browser, the flyout opens beside the panel and from
   the tray menu, and signing in says what to do when there is no password store.
+- An account that isn't syncing because another account uses its folder says so on
+  its page and in the flyout. It used to say "Up to date". With virtual files it
+  also starts syncing as soon as the folder is free, rather than at the next start.
 - Virtual files: opening a folder no longer leads to the same request to the server
   being repeated several times a second when Windows asks for it in capitals.
 - When a file here and a folder on the server had the same name, the folder could be

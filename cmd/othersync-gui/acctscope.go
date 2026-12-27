@@ -65,9 +65,17 @@ func pairsFromDisk(d config.Dirs, id string) []PairDTO {
 	return out
 }
 
-// baseDirFromDisk returns the account's folder: the whole-account pair's local
-// dir if there is one, else the remembered base dir.
+// baseDirFromDisk returns the account's folder without needing its engine.
 func baseDirFromDisk(d config.Dirs, id string) string {
+	mode, _ := d.WithAccount(id).AccountSyncMode()
+	return accountDir(d, id, mode)
+}
+
+// accountDir is an account's folder under mode: the whole-account pair's local
+// dir if there is one (it IS the account root, and the stored folder can go
+// stale if the pair is re-pointed without it), else with virtual files the root
+// it mounts, else the remembered base dir. "" if none is chosen yet.
+func accountDir(d config.Dirs, id, mode string) string {
 	ad := d.WithAccount(id)
 	if pairs, err := ad.LoadPairs(); err == nil {
 		for _, p := range pairs {
@@ -77,6 +85,9 @@ func baseDirFromDisk(d config.Dirs, id string) string {
 		}
 	}
 	if st, err := ad.LoadAccountState(); err == nil {
+		if mode == config.ModeOnDemand && st.OnDemandRoot != "" {
+			return st.OnDemandRoot
+		}
 		return st.BaseDir
 	}
 	return ""

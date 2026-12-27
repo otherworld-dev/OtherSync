@@ -590,7 +590,9 @@ export function GetSetupInfo() {
 }
 
 /**
- * GetSyncMode returns "live" (default) or "ondemand".
+ * GetSyncMode returns the shown account's mode, "live" or "ondemand" (with no
+ * account running, the default one's). Each account has its own: ListAccounts
+ * carries every account's, and modeOf is what decides how one is synced.
  * @returns {$CancellablePromise<string>}
  */
 export function GetSyncMode() {
@@ -1375,7 +1377,7 @@ export function SetShowSearch(on) {
 /**
  * SetSidebar shows or hides the OtherSync entry in the Explorer navigation pane.
  * 
- * Which entry depends on the folder. A cloud sync root (on-demand mode, or a
+ * Which entry depends on each account's folder. A cloud sync root (on-demand mode, or a
  * live folder with a status root) is given a node by Windows itself when the
  * root is registered, and that node is what the user sees: the choice is
  * applied to it through its pinned-to-tree flag, and any delegate-folder entry
@@ -1412,10 +1414,15 @@ export function SetStatusType(t) {
 }
 
 /**
- * SetSyncMode switches the account between "live" and "ondemand". On-demand
- * clears any live sync pairs (the Cloud Files provider owns the files; an
- * overlapping pair would fight the placeholder watcher) and mounts the account
- * folder. Switching back to live unmounts it. Local files are left in place.
+ * SetSyncMode switches one account between "live" and "ondemand" and carries
+ * the commands around that (scan, adopt, revert, start fresh, cancel; see
+ * modeCommand). On-demand puts the account's live sync pairs away (the Cloud
+ * Files provider owns the files; an overlapping pair would fight the
+ * placeholder watcher) and mounts its folder; switching back unmounts it. Local
+ * files are left in place, and no other account is touched.
+ * 
+ * "acct:<id>\n<command>" names the account; without it the command is for the
+ * shown one.
  * @param {string} mode
  * @returns {$CancellablePromise<string>}
  */

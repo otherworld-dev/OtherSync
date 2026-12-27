@@ -108,6 +108,26 @@ func TestAdoptNeverMarksUnconfirmedFiles(t *testing.T) {
 	}
 }
 
+// Once the mount is gone the uploads stop, and a file whose upload was under
+// way isn't marked: its folder is going back to normal files.
+func TestUploadPendingStops(t *testing.T) {
+	dir := adoptTree(t, "one.txt:4:0", "two.txt:4:0")
+	marked := recordMarks(t)
+	stopped := false
+	var asked []string
+	UploadPending(dir, "", []UploadItem{{Rel: "one.txt", RemoteRel: "one.txt"}, {Rel: "two.txt", RemoteRel: "two.txt"}}, AdoptOps{
+		Upload: func(rel, _ string) error {
+			asked = append(asked, rel)
+			stopped = true
+			return nil
+		},
+		Stop: func() bool { return stopped },
+	})
+	if len(asked) != 1 || len(*marked) != 0 {
+		t.Errorf("uploaded %v, marked %v; want one upload and no marks", asked, *marked)
+	}
+}
+
 func TestAdoptReplacesDeadStubs(t *testing.T) {
 	dir := adoptTree(t, "stub.txt:10:0:stub", "real.txt:10:0")
 	remote := map[string]engine.RemoteState{

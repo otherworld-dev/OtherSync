@@ -65,6 +65,7 @@ type ApplyResult struct {
 type AdoptOps struct {
 	Upload func(rel, remoteRel string) error
 	Log    func(format string, args ...any)
+	Stop   func() bool
 }
 
 // Unfinished returns an empty plan off Windows.
