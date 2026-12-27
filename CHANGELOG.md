@@ -56,6 +56,8 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - An account that isn't syncing because another account uses its folder says so on
   its page and in the flyout. It used to say "Up to date". With virtual files it
   also starts syncing as soon as the folder is free, rather than at the next start.
+- Virtual files: opening a folder no longer leads to the same request to the server
+  being repeated several times a second when Windows asks for it in capitals.
 - When a file here and a folder on the server had the same name, the folder could be
   deleted on the server if it was empty. It is now made here, beside your file's
   conflicted copy.
