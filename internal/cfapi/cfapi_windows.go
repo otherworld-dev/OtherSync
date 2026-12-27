@@ -1635,6 +1635,33 @@ func relFromNormalized(syncRoot, normalized string) string {
 	return strings.Trim(p, "/")
 }
 
+// nameOnDisk is rel with each name as the disk has it. Windows itself can ask
+// for a folder in capitals (seen as "\\USERS\TEST USER\..." just after a root
+// was mounted), while the server tells "DOCS" from "Docs": that listing was not
+// found, and asked for again several times a second. A name that isn't there is
+// left as given.
+func nameOnDisk(root, rel string) string {
+	if rel == "" {
+		return ""
+	}
+	names := strings.Split(rel, "/")
+	dir := root
+	for i, name := range names {
+		if pathW, err := windows.UTF16PtrFromString(filepath.Join(dir, name)); err == nil {
+			var fd windows.Win32finddata
+			if h, err := windows.FindFirstFile(pathW, &fd); err == nil {
+				windows.FindClose(h)
+				// Equal but for case only: it also answers to an 8.3 name.
+				if n := windows.UTF16ToString(fd.FileName[:]); strings.EqualFold(n, name) {
+					names[i] = n
+				}
+			}
+		}
+		dir = filepath.Join(dir, names[i])
+	}
+	return strings.Join(names, "/")
+}
+
 func fetchPlaceholdersCallback(info, params uintptr) uintptr {
 	connKey := *(*int64)(unsafe.Pointer(info + ciConnectionKey))
 	transferKey := *(*int64)(unsafe.Pointer(info + ciTransferKey))
@@ -1650,11 +1677,10 @@ func fetchPlaceholdersCallback(info, params uintptr) uintptr {
 	if p.list == nil {
 		return 0
 	}
-	rel := relFromNormalized(p.path, normalized)
-
 	syncDone := make(chan struct{})
 	go func() {
 		defer close(syncDone)
+		rel := nameOnDisk(p.path, relFromNormalized(p.path, normalized))
 		items := p.list(rel)
 		dbg("FETCH_PLACEHOLDERS rel=%q -> %d entries", rel, len(items))
 		dir := filepath.Join(p.path, filepath.FromSlash(rel))
