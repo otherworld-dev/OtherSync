@@ -184,6 +184,38 @@ export class AccountEntryDTO {
              */
             this["sidebarLabel"] = "";
         }
+        if (!("syncMode" in $$source)) {
+            /**
+             * SyncMode is the account's file availability, "live" or "ondemand" (""
+             * if it couldn't be read). Switching is what is being done about changing
+             * it: "" (nothing), "scan", "convert", "revert", "switch" or "finish", with
+             * SwitchDone of SwitchTotal files (folders checked, for a scan).
+             * @member
+             * @type {string}
+             */
+            this["syncMode"] = "";
+        }
+        if (!("switching" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["switching"] = "";
+        }
+        if (!("switchDone" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["switchDone"] = 0;
+        }
+        if (!("switchTotal" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["switchTotal"] = 0;
+        }
         if (!("sidebarShown" in $$source)) {
             /**
              * SidebarShown is whether this account has an entry in the sidebar when
@@ -192,6 +224,24 @@ export class AccountEntryDTO {
              * @type {boolean}
              */
             this["sidebarShown"] = false;
+        }
+        if (!("stillVirtual" in $$source)) {
+            /**
+             * StillVirtual says why an account on live files has a folder that isn't
+             * syncing yet because it still holds virtual files ("" = it has none).
+             * @member
+             * @type {string}
+             */
+            this["stillVirtual"] = "";
+        }
+        if (!("notMounted" in $$source)) {
+            /**
+             * NotMounted says why an account on virtual files has no folder connected,
+             * so that nothing in it syncs or opens ("" = it is connected).
+             * @member
+             * @type {string}
+             */
+            this["notMounted"] = "";
         }
 
         Object.assign(this, $$source);

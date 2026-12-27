@@ -19,17 +19,13 @@ import (
 	"log/slog"
 	"path/filepath"
 
+	"github.com/otherworld-dev/othersync/internal/agent"
 	"github.com/otherworld-dev/othersync/internal/brand"
 	"github.com/otherworld-dev/othersync/internal/config"
 	"github.com/otherworld-dev/othersync/internal/engine"
 	"github.com/otherworld-dev/othersync/internal/notify"
 	"github.com/otherworld-dev/othersync/internal/vfs"
 )
-
-type revertPending struct {
-	plan vfs.RevertPlan
-	dir  string
-}
 
 type revertSummary struct {
 	Hydrated      int    `json:"hydrated"`      // converted back in place
@@ -77,10 +73,10 @@ func revertFate(dir string, global []string, remembered []config.SyncPair) func(
 	}
 }
 
-// revertStubFate builds revertFate for this account.
-func (a *App) revertStubFate(dir string) func(rel string) vfs.StubFate {
-	global, _ := a.eng.GlobalIgnore()
-	return revertFate(dir, global, a.eng.RememberedPairs())
+// revertStubFate builds revertFate for eng's account.
+func revertStubFate(eng *agent.Engine, dir string) func(rel string) vfs.StubFate {
+	global, _ := eng.GlobalIgnore()
+	return revertFate(dir, global, eng.RememberedPairs())
 }
 
 // revertDoneToast is the completion toast. It only says the sync folders came
@@ -100,27 +96,32 @@ func revertError(msg string) string {
 	return string(b)
 }
 
-// scanRevert classifies the mounted folder's placeholder states. Local-only
-// and read-only — instant even on huge trees.
-func (a *App) scanRevert() string {
-	if a.eng == nil {
-		return revertError("Not signed in.")
+// scanRevert classifies an account's mounted placeholders. Local-only and
+// read-only, so it is instant even on huge trees.
+func (a *App) scanRevert(acct string) string {
+	eng, err := a.acctEngine(acct)
+	if err != nil {
+		return revertError(err.Error())
 	}
-	dir := a.baseDirOf(a.eng)
-	if a.mount(dir) == nil {
+	dir, m := a.mountOf(acct)
+	if m == nil {
 		// Nothing mounted: a plain switch is all that's needed.
 		return revertError("")
 	}
-	plan, err := vfs.ScanRevert(dir, a.revertStubFate(dir))
+	job, msg := a.beginJob(acct, jobScan, nil, false)
+	if msg != "" {
+		return revertError(msg)
+	}
+	defer a.endJob(job)
+	plan, err := vfs.ScanRevert(dir, revertStubFate(eng, dir))
 	if err != nil {
 		slog.Warn("revert scan", "dir", dir, "err", err)
 		return revertError("Couldn't read the folder: " + err.Error())
 	}
-	folders := len(a.eng.RememberedPairs())
+	folders := len(eng.RememberedPairs())
 	slog.Info("revert scan", "hydrated", len(plan.Hydrated), "dehydrated", len(plan.Dehydrated),
 		"ignored", len(plan.Ignored), "unsynced", len(plan.Unsynced),
 		"downloadBytes", plan.DownloadBytes, "folders", folders, "dir", dir)
-	a.pendingRevert = &revertPending{plan: plan, dir: dir}
 	b, _ := json.Marshal(revertSummary{
 		Hydrated:      len(plan.Hydrated),
 		Dehydrated:    len(plan.Dehydrated),
@@ -134,27 +135,43 @@ func (a *App) scanRevert() string {
 }
 
 // revertAndSwitch runs the confirmed revert in the background, then completes
-// the switch to live. Returns immediately; progress rides Diagnostics.
-func (a *App) revertAndSwitch() string {
-	if a.eng == nil {
-		return "Not signed in."
+// the account's switch to live. Returns immediately; progress rides its job.
+func (a *App) revertAndSwitch(acct string) string {
+	eng, err := a.acctEngine(acct)
+	if err != nil {
+		return err.Error()
 	}
-	pending := a.pendingRevert
-	a.pendingRevert = nil
-	dir := a.baseDirOf(a.eng)
-	m := a.mount(dir)
-	mounted := m != nil
-	// Mark BEFORE switching either way: the first live pass must not read an
+	ctx, cancel := context.WithCancel(a.ctx)
+	job, msg := a.beginJob(acct, jobRevert, cancel, true)
+	if msg != "" {
+		cancel()
+		return msg
+	}
+	dir, m := a.mountOf(acct)
+	if m == nil {
+		// Nothing to revert: plain switch.
+		defer cancel()
+		defer a.endJob(job)
+		return a.applyMode(acct, config.ModeLive, false)
+	}
+	stop := func(msg string) string { a.endJob(job); cancel(); return msg }
+	// What would refuse the switch at the end refuses it here, before an hour
+	// of converting.
+	d, st, ok := accountsAndDirs()
+	if !ok {
+		return stop(msgUnreadable)
+	}
+	if msg := a.switchClash(d, st, acct, config.ModeLive, dir, eng.RememberedPairs(), false); msg != "" {
+		return stop(msg)
+	}
+	// Mark BEFORE anything changes: the first live pass must not read an
 	// unpopulated folder as a user deletion (Deck #571).
-	if d, derr := config.Resolve(); derr == nil {
-		_ = d.MarkPostRevert(dir)
+	if err := a.markLeavingVirtual(acct); err != nil {
+		return stop(msgUnreadable)
 	}
-	if pending == nil || pending.dir != dir || !mounted {
-		// Nothing to revert (or stale plan): plain switch.
-		return a.SetSyncMode("live")
-	}
-	cctx, cancel := context.WithCancel(a.ctx)
-	m.convertCancel = cancel
+	a.stopConvert(m) // the uploads of a conversion may still be running
+	// Unmounting, for whatever reason, stops the revert.
+	a.setConvertCancel(m, cancel)
 	// The watcher must not see the revert's stub deletes as user deletes — and
 	// closing it FIRST also stops reconcile creating new placeholders, which is
 	// why the pass re-scans below: the dialog's plan goes stale within minutes
@@ -163,55 +180,66 @@ func (a *App) revertAndSwitch() string {
 		w.Close()
 		a.setWatcher(m, nil)
 	}
-	slog.Info("leaving virtual files: reverting placeholders in the background", "dir", dir)
-	go a.runRevert(cctx, dir)
+	slog.Info("leaving virtual files: reverting placeholders in the background", "account", acct, "dir", dir)
+	go func() {
+		defer cancel()
+		defer a.endJob(job)
+		a.runRevert(ctx, job, eng, acct, dir)
+	}()
 	return ""
 }
 
-func (a *App) runRevert(ctx context.Context, dir string) {
+func (a *App) runRevert(ctx context.Context, job *switchJob, eng *agent.Engine, acct, dir string) {
 	// Fresh plan, taken AFTER the watcher stopped: complete by construction.
 	// The dialog's numbers were a forecast; this is the real work list.
-	plan, err := vfs.ScanRevert(dir, a.revertStubFate(dir))
+	plan, err := vfs.ScanRevert(dir, revertStubFate(eng, dir))
 	if err != nil {
 		slog.Warn("revert rescan failed; remounting", "dir", dir, "err", err)
-		if msg := a.SetSyncMode("ondemand"); msg != "" {
-			slog.Warn("remount after failed revert rescan", "err", msg)
-		}
+		a.backToVirtual(acct)
 		return
 	}
-	a.revertTotal.Store(int64(plan.Total()))
-	a.revertDone.Store(0)
-	defer func() {
-		a.revertTotal.Store(0)
-		a.revertDone.Store(0)
-	}()
-	res := plan.Run(ctx, dir, func(done, _ int) { a.revertDone.Store(int64(done)) })
+	job.total.Store(int64(plan.Total()))
+	res := plan.Run(ctx, dir, func(done, _ int) { job.done.Store(int64(done)) })
 	cancelled := ctx.Err() != nil
-	slog.Info("revert finished", "reverted", res.Reverted, "stubsDeleted", res.Deleted,
+	slog.Info("revert finished", "account", acct, "reverted", res.Reverted, "stubsDeleted", res.Deleted,
 		"failed", res.Failed, "cancelled", cancelled)
 	if cancelled {
 		// Put virtual files back together: remount so the remaining
 		// placeholders keep working. Already-reverted files re-adopt on a
 		// future switch — nothing is lost either way.
-		if msg := a.SetSyncMode("ondemand"); msg != "" {
-			slog.Warn("remount after cancelled revert", "err", msg)
-		}
-		a.emit("activity")
+		a.backToVirtual(acct)
 		return
 	}
-	if msg := a.SetSyncMode("live"); msg != "" {
+	if msg := a.applyMode(acct, config.ModeLive, false); msg != "" {
 		// Surface it: the user asked for live and didn't get it.
-		slog.Warn("switch to live after revert", "err", msg)
+		slog.Warn("switch to live after revert", "account", acct, "err", msg)
+		a.toastAccount(forAccount(acct, msg))
+		if mode, err := a.modeOf(acct); err == nil && mode == config.ModeOnDemand {
+			a.backToVirtual(acct) // its watcher is closed: don't leave it half on
+		}
 	} else if a.NotificationsEnabled() {
 		// Explicit completion: the click was minutes ago on a big account. The
 		// switch has restored the remembered folders by now, so count what is
 		// really there.
 		folders := 0
-		if a.eng != nil {
-			pairs, _ := a.eng.Pairs()
+		if eng, err := a.acctEngine(acct); err == nil {
+			pairs, _ := eng.Pairs()
 			folders = len(pairs)
 		}
-		notify.Toast(brand.Current.Name, revertDoneToast(res.Reverted, folders), "")
+		notify.Toast(brand.Current.Name, forAccount(acct, revertDoneToast(res.Reverted, folders)), "")
+	}
+	a.emit("activity")
+}
+
+// backToVirtual remounts an account whose revert stopped part way. Not while
+// the app is closing: its root is being disconnected, and the next start mounts
+// it again since its mode never changed.
+func (a *App) backToVirtual(acct string) {
+	if a.closing.Load() {
+		return
+	}
+	if msg := a.applyMode(acct, config.ModeOnDemand, false); msg != "" {
+		slog.Warn("could not mount the virtual files again", "account", acct, "err", msg)
 	}
 	a.emit("activity")
 }

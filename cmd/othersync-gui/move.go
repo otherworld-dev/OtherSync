@@ -39,6 +39,13 @@ func (a *App) MoveSyncFolder(acct, oldLocal, newLocal string) string {
 	if msg := a.folderClashForAccount(eng.Account.ID, oldLocal); msg != "" {
 		return "This folder is also used by another account, so moving it would take that account's files with it. Remove it here and add it again in a new folder instead."
 	}
+	// Windows guards a folder that still holds virtual files, and what holds it
+	// back from syncing goes by where it is.
+	if why := a.liveHold(eng.Account.ID); why != "" {
+		if root, _ := a.stillVirtual(eng.Account.ID); root == "" || overlapsAny(oldLocal, []string{root}) || overlapsAny(newLocal, []string{root}) {
+			return "This folder can't be moved yet. " + why
+		}
+	}
 	// v1: on-demand (virtual files) folders need cloud-files sync-root
 	// re-registration, which isn't handled yet.
 	if _, ok := a.onDemandMountFor(oldLocal); ok {

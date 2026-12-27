@@ -10,25 +10,34 @@
   import { ask, tell } from "./dialogs.svelte";
   import FolderPicker from "./FolderPicker.svelte";
   import { planChanges, planEmpty, asksKeepOrDelete, freedBytes, downloadBytes, fmtSize } from "./folderSelection";
-  import { needsAttention, sidebarClashes, type AccountEntry } from "./accounts";
+  import { needsAttention, sidebarClashes, stuckVirtual, type AccountEntry } from "./accounts";
+  import { modeCommand, type Mode } from "./syncmode";
 
   let {
     acct,
     accounts,
     policy,
     brandName,
-    syncMode,
     folderRefresh = 0,
+    onDemandSupported = false,
+    pendingMode = "",
+    onMode,
+    modeHelp = "",
   }: {
     acct: AccountEntry;
     accounts: AccountEntry[];
-    policy: { allowSignOut: boolean };
+    policy: { allowSignOut: boolean; lockSyncMode: boolean };
     brandName: string;
-    // File availability is app-wide and owned by the parent; the folder views
-    // follow it. folderRefresh is bumped by the parent when a mode switch
-    // finishes, which can change the folder list without changing the mode.
-    syncMode: string;
+    // Bumped by the parent when a mode switch finishes, which can change the
+    // folder list without changing the mode.
     folderRefresh?: number;
+    // File availability: this account's own mode comes with acct. The parent
+    // runs a change (onMode) over the whole window; until it is made or turned
+    // down, pendingMode is what the control shows.
+    onDemandSupported?: boolean;
+    pendingMode?: "" | Mode;
+    onMode: (mode: Mode) => void;
+    modeHelp?: string; // help page address, "" = none
   } = $props();
 
   // The account this page acts on, read once. The parent re-creates the page
@@ -42,6 +51,10 @@
   // start) shows its folders from disk, read-only.
   const readOnly = $derived(!acct.running);
 
+  // Derived, so the 3 s account-list refresh (a new acct object each time) only
+  // counts as a change when the mode did change.
+  const syncMode = $derived(acct.syncMode);
+
   type Entry = { name: string; path: string; isDir: boolean };
   // The guard fields are optional because they ride on PairDTO without a
   // bindings regen, so the generated model doesn't declare them (it copies them
@@ -50,7 +63,7 @@
     localDir: string; remoteRoot: string; excludes: string[];
     frozen?: boolean;
     freezeReason?: string; freezeSample?: string[];
-    heldReason?: string; // not syncing: another account uses this folder (#11)
+    heldReason?: string; // not syncing: mostly another account uses this folder (#11)
   };
 
   // Folders
@@ -386,6 +399,15 @@
     return "Using the internet — the local address isn't reachable right now.";
   }
 
+  // Turn the last virtual files in this account's folder back, so it can sync.
+  let finishBusy = $state(false);
+  async function finishLive() {
+    finishBusy = true;
+    const err = await App.SetSyncMode(modeCommand(acctId, "live-finish"));
+    finishBusy = false;
+    if (err) tell({ title: "Couldn't turn the files back", message: err });
+  }
+
   // The account's Explorer sidebar entry is named automatically ("OtherSync - adam", or "Nimbo - adam" for an account from before the rename); the
   // user can give it a name of their own instead (GitHub #19). Saved on change
   // (Enter or leaving the box); an empty box goes back to the automatic name.
@@ -434,8 +456,47 @@
   </div>
 {/if}
 
+{#if onDemandSupported}
+  <div class="field">
+    <label for={"mode-" + acctId}>File availability</label>
+    <p class="fhint" id={"modehint-" + acctId}>Live keeps every file you sync on your disk. Virtual file system shows this whole account as online-only files in its sync folder and downloads each one when you open it. Your other accounts aren't affected.{#if modeHelp} <button class="link" onclick={() => App.OpenURL(modeHelp)}>Which should I pick?</button>{/if}</p>
+    <select id={"mode-" + acctId} aria-describedby={"modehint-" + acctId} value={pendingMode || syncMode}
+            onchange={(e) => onMode(e.currentTarget.value as Mode)}
+            disabled={readOnly || policy.lockSyncMode || !!pendingMode || !!acct.switching}>
+      <option value="live">Live file system</option>
+      <option value="ondemand">Virtual file system</option>
+    </select>
+    {#if policy.lockSyncMode}<p class="managed">🔒 Set by your organisation.</p>{/if}
+  </div>
+{/if}
+
+{#if acct.stillVirtual}
+  <!-- Live files, but the folder still holds virtual ones: it is held back
+       until they are turned into normal files (stillvirtual.go). -->
+  <div class="freeze" role="status">
+    <div class="freezehead">{stuckVirtual(acct) ? "⚠ Not syncing yet" : "Finishing the switch to live files…"}</div>
+    <p class="freezewhy">{acct.stillVirtual}</p>
+    {#if !stuckVirtual(acct)}
+      {#if acct.switchTotal > 0}<p class="freezewhat">{acct.switchDone.toLocaleString()} of {acct.switchTotal.toLocaleString()} files</p>{/if}
+    {:else if !readOnly}
+      <p class="freezewhat">Files that are only on the server are downloaded afterwards, for the folders you sync. Nothing is deleted from the server.</p>
+      <button class="primary small" disabled={finishBusy || !!acct.switching} onclick={finishLive}>Turn into normal files</button>
+    {/if}
+  </div>
+{/if}
+
+{#if acct.notMounted}
+  <!-- Virtual files with no folder connected: another account uses it, or none
+       could be found. Nothing in it syncs or opens until that is sorted. -->
+  <div class="freeze" role="status">
+    <div class="freezehead">⚠ Not syncing</div>
+    <p class="freezewhy">{acct.notMounted}</p>
+    <p class="freezewhat">Nothing was changed. Files that are only on the server can't be opened from this folder until it is syncing again.</p>
+  </div>
+{/if}
+
 {#if readOnly}
-  <p class="fhint ronote">This account isn't syncing right now. Sign in again to change its folders.</p>
+  <p class="fhint ronote">This account isn't syncing right now. Sign in again to change its folders or file availability.</p>
 {:else}
   <div class="field">
     <label for={"basedir-" + acctId}>Sync folder location</label>
@@ -447,7 +508,7 @@
 {#if syncMode === "ondemand"}
   <!-- On-demand mode: the whole account is virtual; the list below pins folders, it doesn't pick what syncs. -->
   <div class="row"><h3>Virtual file system</h3></div>
-  <p class="fhint">Your whole Nextcloud account is in your sync folder. Files stay online-only and download when you open them. To copy chosen folders to this PC as ordinary files instead, switch <b>File availability</b> to <b>Live file system</b> on the <b>Sync</b> page.</p>
+  <p class="fhint">Your whole Nextcloud account is in your sync folder. Files stay online-only and download when you open them. To copy chosen folders to this PC as ordinary files instead, switch <b>File availability</b> above to <b>Live file system</b>.</p>
   <div class="logrow"><button class="primary small" onclick={() => App.OpenFolder(baseDir)} disabled={!baseDir}>Open sync folder</button></div>
 
   {#if !readOnly}
@@ -469,17 +530,17 @@
     <p class="empty">{readOnly ? "No folders synced yet." : "No folders synced yet. Click “Add folder” to choose one."}</p>
   {:else}
     {#each pairs as p}
-      {#if p.heldReason}
+      {#if p.heldReason && p.heldReason !== acct.stillVirtual}
         <!-- Another account syncs this folder too (GitHub #11). It is
              held back so neither account uploads the other's files, and
              resumes once one of them uses a different folder. -->
         <div class="freeze">
-          <div class="freezehead">⚠ Not syncing — another account uses this folder</div>
+          <div class="freezehead">⚠ Not syncing{syncMode === "live" ? " — another account uses this folder" : ""}</div>
           <p class="freezewhy">{p.heldReason}</p>
-          <p class="freezewhat">
+          {#if syncMode === "live"}<p class="freezewhat">
             Nothing in <b>{localName(p.localDir)}</b> was changed. Give one of the accounts a
             different folder (remove this one and add it again elsewhere) and syncing resumes.
-          </p>
+          </p>{/if}
         </div>
       {/if}
       {#if p.frozen}
@@ -825,6 +886,7 @@ SHA-256: {localTest.fingerprint}</pre>
   .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; max-width: 340px; }
   .field label { font-size: 12px; color: var(--fg2); }
   .field input { padding: 7px 8px; border: 1px solid var(--border-2); border-radius: 5px; background: var(--bg); color: var(--fg); }
+  .field select { padding: 7px 8px; border: 1px solid var(--border-2); border-radius: 5px; font-size: 13px; max-width: 240px; background: var(--bg); color: var(--fg); }
   .check { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-bottom: 12px; }
   button { font-size: 13px; }
   .primary { padding: 8px 14px; border: none; border-radius: 6px; background: var(--accent); color: var(--on-accent); cursor: pointer; }

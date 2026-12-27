@@ -12,6 +12,7 @@ type RevertPlan struct {
 	Ignored       []string
 	Unsynced      []string
 	DownloadBytes int64
+	Unread        []string
 }
 
 type RevertResult struct {
@@ -22,6 +23,8 @@ type RevertResult struct {
 }
 
 func ScanRevert(string, func(string) StubFate) (RevertPlan, error) { return RevertPlan{}, nil }
+
+func (p RevertPlan) Left() []string { return nil }
 
 func (p RevertPlan) Total() int {
 	return len(p.Hydrated) + len(p.Dehydrated) + len(p.Ignored) + len(p.Unsynced)

@@ -17,6 +17,17 @@ export type AccountEntry = {
   sidebarAuto: string;
   sidebarLabel: string;
   sidebarShown: boolean;
+  // File availability, "live" or "ondemand" ("" = couldn't be read), and the
+  // change being made to it, if any, with its progress (see syncmode.ts).
+  syncMode: string;
+  switching: string; // "" | "scan" | "convert" | "revert" | "switch" | "finish"
+  switchDone: number;
+  switchTotal: number;
+  // Why a live account's folder isn't syncing yet: it still holds virtual
+  // files ("" = it doesn't). "finish" is turning them back.
+  stillVirtual: string;
+  // Why a virtual-files account has no folder connected ("" = it has).
+  notMounted: string;
 };
 
 export type AppPage = "sync" | "exclusions" | "appearance" | "general";
@@ -30,6 +41,12 @@ const appPages: readonly string[] = ["sync", "exclusions", "appearance", "genera
 
 export function needsAttention(a: AccountEntry): boolean {
   return !a.running || a.status === "Sign in again";
+}
+
+// Held back until its last virtual files are turned back, and nothing is doing
+// that: the user has to.
+export function stuckVirtual(a: AccountEntry): boolean {
+  return !!a.stillVirtual && a.switching !== "finish";
 }
 
 // The active account, else the first, else the signed-out view.

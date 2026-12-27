@@ -115,15 +115,36 @@ type App struct {
 	syncFirstMu      sync.Mutex
 	pendingSyncFirst []string
 	syncFirstSaid    map[string]time.Time
+	// engineMu is held while accounts are stopped and started (a mode switch,
+	// an account switch, a sign-in or sign-out, the start retry), so two of
+	// those never work on the engines at once. Never taken on the UI thread:
+	// starting an engine talks to the server.
+	engineMu sync.Mutex
+	// closing is set once the app is on its way out.
+	closing atomic.Bool
+	// testSteps replaces a mode switch's outside effects in tests.
+	testSteps *modeSteps
+	// switchMu guards everything below about changing an account's file
+	// availability (syncmode.go, switchjobs.go, adopt.go).
+	switchMu sync.Mutex
+	jobs     map[string]*switchJob // account ID -> the change running for it
+	held     map[string]bool       // accounts whose folders are held while they change
 	// pendingAdopt holds the plan from the last "ondemand-scan" so the confirmed
 	// "ondemand-adopt" acts on exactly what the user was shown. preMountAdopt is
 	// the confirmed plan staged for mountOnDemandWith, which runs its Apply
 	// between registering the sync root and starting the write-back watcher —
 	// the watcher must never see adopt's local mutations as user actions.
-	pendingAdopt *adoptPending
-	// mountRefused is why the last account-folder mount was refused (it overlaps
-	// another account's folder), so a mode switch can say so; "" otherwise.
-	mountRefused string
+	pendingAdopt  *adoptPending
+	preMountAdopt *adoptPending
+	// mountRefused is why an account's folder wasn't mounted last time (account
+	// ID -> message), e.g. because it overlaps another account's folder.
+	mountRefused map[string]string
+	// mountWaits marks the accounts whose folder was refused because another
+	// account uses it: it is mounted once that one lets go (mountFreed).
+	mountWaits map[string]bool
+	// finishFailed is why an account now on live files couldn't give up its
+	// virtual-files root last time (account id -> message; stillvirtual.go).
+	finishFailed map[string]string
 	// setupPrev holds an account's folder setup while its setup asks whether
 	// to keep the files in a folder it recorded provisionally (guarded by setupMu).
 	setupPrev map[string]setupFolder
@@ -134,27 +155,11 @@ type App struct {
 	setupReturn map[string]string
 	// leftoversSwept: the once-per-launch clean-up of leftover roots has run.
 	leftoversSwept atomic.Bool
-	preMountAdopt  *adoptPending
-	// adoptScanDirs is the live directory count of an in-flight adopt scan
-	// (0 = none), surfaced via Diagnostics so the scanning overlay has a moving
-	// number. adoptScanCancel aborts that scan; guarded by adoptScanMu because
-	// the cancel arrives on a different Wails call than the scan holding it.
-	adoptScanDirs   atomic.Int64
-	adoptScanMu     sync.Mutex
-	adoptScanCancel context.CancelFunc
-	// adoptConvertDone/Total drive the conversion progress overlay (files
-	// marked so far / plan size; total 0 = no conversion running).
-	adoptConvertDone  atomic.Int64
-	adoptConvertTotal atomic.Int64
-	// revertDone/Total drive the leave-VFS overlay the same way.
-	revertDone    atomic.Int64
-	revertTotal   atomic.Int64
-	pendingRevert *revertPending
-	vfsToastMu    sync.Mutex
-	lastVfsToast  time.Time  // rate-limits on-demand error toasts
-	etags         *etagStore // last-synced server ETag per remote path (conflict baseline)
-	fileids       *etagStore // remote path -> oc:fileid, for down-sync rename detection
-	mountroots    *etagStore // remote paths that are the ROOT of a received share / mount (Deck #557)
+	vfsToastMu     sync.Mutex
+	lastVfsToast   time.Time  // rate-limits on-demand error toasts
+	etags          *etagStore // last-synced server ETag per remote path (conflict baseline)
+	fileids        *etagStore // remote path -> oc:fileid, for down-sync rename detection
+	mountroots     *etagStore // remote paths that are the ROOT of a received share / mount (Deck #557)
 
 	// Side-by-side accounts: a.eng is the PRIMARY (default) account the UI
 	// shows; every other configured account runs a secondary engine that syncs
@@ -195,9 +200,10 @@ type odMount struct {
 	remoteRoot string
 	watcher    *vfs.Watcher
 	accountID  string // owning account (mounts are torn down with their engine)
-	// convertCancel aborts an in-flight background adopt conversion (set only
-	// while one runs). Unmounting cancels it so a mode switch mid-convert stops
-	// the marking cleanly — converted files stay converted, the rest stay plain.
+	// convertCancel aborts a background conversion of this root, in either
+	// direction (nil if there never was one). Unmounting cancels it, so the
+	// marking stops cleanly: converted files stay converted, the rest stay
+	// plain. Only via setConvertCancel/stopConvert (mapsMu).
 	convertCancel context.CancelFunc
 	// healCancel stops the periodic state heal (vfsheal.go) when the mount goes.
 	healCancel context.CancelFunc
@@ -257,6 +263,22 @@ func (a *App) setWatcher(m *odMount, w *vfs.Watcher) {
 	m.watcher = w
 }
 
+func (a *App) setConvertCancel(m *odMount, cancel context.CancelFunc) {
+	a.mapsMu.Lock()
+	defer a.mapsMu.Unlock()
+	m.convertCancel = cancel
+}
+
+// stopConvert stops a conversion running in a mount.
+func (a *App) stopConvert(m *odMount) {
+	a.mapsMu.RLock()
+	cancel := m.convertCancel
+	a.mapsMu.RUnlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // watcherOf reads a mount's watcher under the lock setWatcher takes.
 func (a *App) watcherOf(m *odMount) *vfs.Watcher {
 	a.mapsMu.RLock()
@@ -305,8 +327,12 @@ func (a *App) dropSecondary(id string) {
 
 // start brings up the sync engine (if an account is configured) and wires its
 // status updates to frontend events. Login UI for the no-account case lands in a
-// later stage.
-func (a *App) start(ctx context.Context) {
+// later stage. engineMu is held.
+func (a *App) start(ctx context.Context) { a.startFrom(ctx, nil) }
+
+// startFrom is start for an account that was running a moment ago as prev (nil
+// = it wasn't), whose pause the new engine takes over.
+func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 	eng, err := agent.NewEngine(ctx)
 	if err != nil {
 		slog.Warn("engine not started", "err", err)
@@ -324,7 +350,7 @@ func (a *App) start(ctx context.Context) {
 		// (GitHub #12 testing). It is the auth-lost case: ask for a sign-in.
 		if a.hasConfiguredAccount() {
 			if isSignInRejected(err) {
-				a.afterStart(a.onAuthLost)
+				a.afterStart(func() { a.onAuthLost(nil) })
 				return
 			}
 			a.setStatus("Can't reach your server — retrying")
@@ -338,9 +364,16 @@ func (a *App) start(ctx context.Context) {
 		}
 		return
 	}
+	// One engine per account, whatever ran before.
+	if a.eng != nil {
+		a.unmountAccount(a.eng.Account.ID)
+		a.stopShown()
+	}
+	a.stopSecondary(eng.Account.ID)
 	a.eng = eng
 	a.authLost.Store(false)
 	a.clearAuthLost(eng.Account.ID)
+	a.recordShownMode(eng.Account.ID)
 	a.appsCacheMu.Lock()
 	a.appsCache, a.appsCacheAt = nil, time.Time{} // stale across engine/account changes
 	a.appsCacheMu.Unlock()
@@ -361,7 +394,7 @@ func (a *App) start(ctx context.Context) {
 		a.recordAcctStatus(eng.Account.ID, s)
 		a.setStatus(s)
 	})
-	eng.SetAuthLostFunc(a.onAuthLost)
+	eng.SetAuthLostFunc(func() { a.onAuthLost(eng) })
 
 	// Serve per-file sync status to the Explorer overlay shell extension, and let
 	// the engine poke Explorer to refresh an icon when a file's state changes.
@@ -373,12 +406,7 @@ func (a *App) start(ctx context.Context) {
 	// engine at query time instead.
 	a.overlayServe.Do(func() {
 		if _, err := overlay.Serve(a.ctx, overlay.Handlers{
-			Status: func(p string) string {
-				if e := a.eng; e != nil {
-					return e.FileStatus(p)
-				}
-				return "none"
-			},
+			Status:    a.fileStatus,
 			Thumbnail: a.thumbnailFor,
 		}); err != nil {
 			slog.Warn("overlay status server not started", "err", err)
@@ -411,6 +439,9 @@ func (a *App) start(ctx context.Context) {
 		}
 	}
 	eng.SetPauseChangeFunc(func() { a.emit("activity"); a.rebuildTrayMenu(); a.pauseChangedOnDemand(); a.nudgeNow() })
+	if prev != nil {
+		eng.CopyPauseFrom(prev)
+	}
 	// notify_push file changes → reconcile on-demand placeholders immediately.
 	eng.SetFilesChangedFunc(a.pokeOnDemand)
 
@@ -433,25 +464,7 @@ func (a *App) start(ctx context.Context) {
 	forwardEvents(runCtx, eng.SubscribeLocked(), func() { a.emit("locks"); a.attentionChanged() })
 	forwardEvents(runCtx, eng.SubscribeDetached(), func() { a.emit("detached"); a.attentionChanged() })
 
-	var pairs []config.SyncPair
-	if a.GetSyncMode() == "ondemand" {
-		// On-demand mode is exclusive: the Cloud Files provider owns the files,
-		// so live two-way pairs over the same tree would fight the watcher.
-		a.clearLivePairs()       // files kept; leftovers can't reactivate
-		a.mountAccountOnDemand() // mount the account folder (BaseDir) as virtual files
-	} else {
-		// Restores pairs parked by an earlier on-demand spell and holds back
-		// any that overlap another account's folder (GitHub #11).
-		pairs = a.prepareLivePairs(eng)
-		a.cleanupStatusRoots() // live pairs carry badges, never a sync root
-	}
-
-	// AFTER the mount and cleanupStatusRoots above, both of which affect the
-	// folder as a cloud sync root. Run earlier and syncSidebar sees no sync root,
-	// adds an entry of its own, and the registration a few lines later puts a
-	// second one beside it — which is exactly the duplicate that survived two
-	// attempts to fix it further down the call.
-	a.syncSidebar()
+	pairs := a.readyFolders(eng)
 	go func() {
 		_ = eng.Run(runCtx, toAgentPairs(pairs), func(agent.Pair, transfer.Stats) {})
 	}()
@@ -491,6 +504,13 @@ func (a *App) start(ctx context.Context) {
 	// in the background.
 	a.startSecondaries(ctx)
 
+	// AFTER every account's mount and cleanupStatusRoots, both of which affect
+	// its folder as a cloud sync root. Run earlier and syncSidebar sees no sync
+	// root, adds an entry of its own, and the registration that follows puts a
+	// second one beside it — which is exactly the duplicate that survived two
+	// attempts to fix it further down the call.
+	a.syncSidebar()
+
 	// Once per launch, with every account mounted: clear roots and sidebar
 	// entries older versions left behind (GitHub #10).
 	if a.leftoversSwept.CompareAndSwap(false, true) {
@@ -519,11 +539,23 @@ func (a *App) recordAcctStatus(accountID, s string) {
 	a.acctMu.Unlock()
 }
 
+// fileStatus answers the Explorer extension for a path in any account's folder:
+// the shown account first, then the background ones.
+func (a *App) fileStatus(p string) string {
+	status := "none"
+	a.eachEngine(func(e *agent.Engine) {
+		if status == "none" {
+			status = e.FileStatus(p)
+		}
+	})
+	return status
+}
+
 // startSecondaries launches a background sync engine for every configured
-// account other than the primary one. Secondaries sync their own live pairs,
-// honour the same conflict policy and quiet hours, and surface problems via
-// desktop toasts and the account list; the windows/flyout stay focused on the
-// primary account. On-demand (virtual files) is primary-only.
+// account other than the primary one that hasn't one yet. Secondaries sync
+// their own folders under their own mode (readyFolders), honour the same
+// conflict policy and quiet hours, and surface problems via desktop toasts and
+// the account list; the windows/flyout stay focused on the primary account.
 func (a *App) startSecondaries(ctx context.Context) {
 	if a.eng == nil {
 		return
@@ -538,101 +570,117 @@ func (a *App) startSecondaries(ctx context.Context) {
 	}
 	primary := a.eng.Account.ID
 	for _, ac := range st.Accounts {
-		if ac.ID == primary {
-			continue
+		if ac.ID != primary {
+			a.startSecondary(ctx, d, ac, nil)
 		}
-		if a.secondary(ac.ID) != nil {
-			continue
+	}
+}
+
+// startSecondary starts one background account, unless it already runs. prev is
+// its engine from a moment ago (nil = none), whose pause it takes over.
+func (a *App) startSecondary(ctx context.Context, d config.Dirs, ac account.Account, prev *agent.Engine) {
+	if a.secondary(ac.ID) != nil || ac.ID == a.shownID() {
+		return
+	}
+	// Turned down already: starting it would only send the server another
+	// failed login. It starts again once it signs in (completeSignIn).
+	if a.isAuthLost(ac.ID) {
+		return
+	}
+	eng, err := agent.NewEngineFor(ctx, ac.ID)
+	if err != nil {
+		slog.Warn("secondary account engine not started", "account", ac.LoginName, "err", err)
+		if isSignInRejected(err) {
+			a.markAuthLost(ac.ID)
+			notify.RaiseActionable("Sign in required", ac.Address()+" needs signing in again.",
+				signInArgs(ac.ID), []notify.ToastButton{{Label: "Sign in", Args: signInArgs(ac.ID)}})
+			return
 		}
-		// Turned down already: starting it would only send the server another
-		// failed login. It starts again once it signs in (completeSignIn).
-		if a.isAuthLost(ac.ID) {
-			continue
-		}
-		eng, err := agent.NewEngineFor(ctx, ac.ID)
-		if err != nil {
-			slog.Warn("secondary account engine not started", "account", ac.LoginName, "err", err)
-			if isSignInRejected(err) {
-				a.markAuthLost(ac.ID)
-				notify.RaiseActionable("Sign in required", ac.Address()+" needs signing in again.",
-					signInArgs(ac.ID), []notify.ToastButton{{Label: "Sign in", Args: signInArgs(ac.ID)}})
-				continue
-			}
-			a.recordAcctStatus(ac.ID, "Not running: "+err.Error())
-			continue
-		}
-		runCtx, cancel := context.WithCancel(ctx)
-		id := ac.ID
-		eng.SetStatusFunc(func(s string) { a.recordAcctStatus(id, s); a.emit("account"); a.nudgeNow() })
-		eng.SetLaneFunc(func() { a.emit("lane"); a.nudgeNow() })
-		eng.Client().SetReachFunc(a.nudgeNow)
-		// Its transfers show in "Right now" and in the line's other-account
-		// mention, so their progress refreshes them (the "progress" event
-		// stays the shown account's).
-		eng.SetProgressFunc(func(agent.SyncProgress) { a.nudgeNow() })
-		eng.SetToastFunc(notify.Toast)
-		eng.SetAuthLostFunc(func() {
-			// Only this account's sync stops — don't sign the whole app out.
-			a.markAuthLost(id)
-			notify.RaiseActionable("Sign in required", eng.Account.Address()+" needs signing in again.",
-				signInArgs(id), []notify.ToastButton{{Label: "Sign in", Args: signInArgs(id)}})
-			a.stopSecondary(id)
-		})
-		eng.SetConflictPolicy(conflictPolicy(""))
-		if s, serr := d.LoadSettings(); serr == nil {
-			eng.SetConflictPolicy(conflictPolicy(s.ConflictPolicy))
-			eng.SetPauseSchedule(agent.PauseSchedule{Enabled: s.PauseScheduleEnabled, FromMin: s.PauseFromMin, ToMin: s.PauseToMin})
-		}
-		// Started while the app is paused (an account added, or brought back
-		// after a sign-in), it starts paused like the rest.
-		eng.CopyPauseFrom(a.eng)
-		eng.SetFilesChangedFunc(a.pokeOnDemand) // push events reconcile this account's mounts too
-		var pairs []config.SyncPair
-		if a.GetSyncMode() == "ondemand" && cfapi.Supported() {
-			// Virtual files apply to EVERY account: each gets its own virtual
-			// root (its whole-account folder), so background accounts are
-			// browsable on demand instead of silently live-syncing.
-			a.mountSecondaryOnDemand(eng)
-		} else {
-			pairs = a.prepareLivePairs(eng)
-		}
-		a.addSecondary(id, &secondaryEngine{eng: eng, cancel: cancel})
-		// Building the engine asked the server things, and the account may have
-		// signed out meanwhile. Sign-out removes it from the store and then stops
-		// it here, so looking after registering leaves no gap between the two.
-		if !accountConfigured(d, id) {
-			slog.Info("account signed out while it was starting", "account", ac.LoginName)
-			a.stopSecondary(id)
-			continue
-		}
-		// Its conflicts, can't-sync files and locks count toward "N items
-		// need you": drop the cached counts when they change. Only the
-		// counts: the windows' "conflicts"/"blocked"/... events reload the
-		// shown account's lists.
-		forwardEvents(runCtx, eng.SubscribeConflicts(), a.attentionChanged)
-		forwardEvents(runCtx, eng.SubscribeBlocked(), a.attentionChanged)
-		forwardEvents(runCtx, eng.SubscribeLocked(), a.attentionChanged)
-		forwardEvents(runCtx, eng.SubscribeDetached(), a.attentionChanged)
-		slog.Info("secondary account syncing", "account", ac.LoginName, "server", ac.ServerURL, "pairs", len(pairs))
-		go func() {
-			_ = eng.Run(runCtx, toAgentPairs(pairs), func(agent.Pair, transfer.Stats) {})
-		}()
+		a.recordAcctStatus(ac.ID, "Not running: "+err.Error())
+		return
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	id := ac.ID
+	eng.SetStatusFunc(func(s string) { a.recordAcctStatus(id, s); a.emit("account"); a.nudgeNow() })
+	eng.SetLaneFunc(func() { a.emit("lane"); a.nudgeNow() })
+	eng.Client().SetReachFunc(a.nudgeNow)
+	// Its transfers show in "Right now" and in the line's other-account
+	// mention, so their progress refreshes them (the "progress" event
+	// stays the shown account's).
+	eng.SetProgressFunc(func(agent.SyncProgress) { a.nudgeNow() })
+	eng.SetToastFunc(notify.Toast)
+	eng.SetAuthLostFunc(func() {
+		// Only this account's sync stops — don't sign the whole app out.
+		a.markAuthLost(id)
+		notify.RaiseActionable("Sign in required", eng.Account.Address()+" needs signing in again.",
+			signInArgs(id), []notify.ToastButton{{Label: "Sign in", Args: signInArgs(id)}})
+		go a.dropTurnedDown(id, eng)
+	})
+	eng.SetConflictPolicy(conflictPolicy(""))
+	if s, serr := d.LoadSettings(); serr == nil {
+		eng.SetConflictPolicy(conflictPolicy(s.ConflictPolicy))
+		eng.SetPauseSchedule(agent.PauseSchedule{Enabled: s.PauseScheduleEnabled, FromMin: s.PauseFromMin, ToMin: s.PauseToMin})
+	}
+	// Started while the app is paused (an account added, or brought back
+	// after a sign-in), it starts paused like the rest.
+	if prev == nil {
+		prev = a.eng
+	}
+	if prev != nil {
+		eng.CopyPauseFrom(prev)
+	}
+	eng.SetFilesChangedFunc(a.pokeOnDemand) // push events reconcile this account's mounts too
+	eng.SetOverlayRefresh(overlay.NotifyChange)
+	pairs := a.readyFolders(eng)
+	a.addSecondary(id, &secondaryEngine{eng: eng, cancel: cancel})
+	// Building the engine asked the server things, and the account may have
+	// signed out meanwhile. Sign-out removes it from the store and then stops
+	// it here, so looking after registering leaves no gap between the two.
+	if !accountConfigured(d, id) {
+		slog.Info("account signed out while it was starting", "account", ac.LoginName)
+		a.stopFinish(id) // readyFolders may have started one
+		a.stopSecondary(id)
+		return
+	}
+	a.refreshOverlayRoots() // its mount came before it was listed
+	// Its conflicts, can't-sync files and locks count toward "N items
+	// need you": drop the cached counts when they change. Only the
+	// counts: the windows' "conflicts"/"blocked"/... events reload the
+	// shown account's lists.
+	forwardEvents(runCtx, eng.SubscribeConflicts(), a.attentionChanged)
+	forwardEvents(runCtx, eng.SubscribeBlocked(), a.attentionChanged)
+	forwardEvents(runCtx, eng.SubscribeLocked(), a.attentionChanged)
+	forwardEvents(runCtx, eng.SubscribeDetached(), a.attentionChanged)
+	slog.Info("secondary account syncing", "account", ac.LoginName, "server", ac.ServerURL, "pairs", len(pairs))
+	go func() {
+		_ = eng.Run(runCtx, toAgentPairs(pairs), func(agent.Pair, transfer.Stats) {})
+	}()
+}
+
+// dropTurnedDown stops a background account whose sign-in was turned down, once
+// whatever is being restarted or switched is done with it. Not if it has been
+// started again since: that engine finds out for itself.
+func (a *App) dropTurnedDown(id string, eng *agent.Engine) {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if se := a.secondary(id); se != nil && se.eng == eng {
+		a.stopSecondary(id)
 	}
 }
 
 // mountSecondaryOnDemand mounts a background account's whole-account virtual
 // root. The root is the account's own whole-account pair directory when it has
 // one, else the account's own folder (the one it used while it was the shown
-// account); only a brand-new account gets a fresh "Nimbo - <user>" folder, which
-// is recorded as that pair so the location is stable across launches and
-// reused by live mode later. Before the account folder was per account, this
-// fell straight through to a fresh folder, so every account switch moved the
+// account); only a brand-new account gets a fresh "Nimbo - <user>" folder.
+// Before the account folder was per account, this fell straight through to a fresh folder, so every account switch moved the
 // account to a different folder and left the old sync root behind (#10, #11).
 func (a *App) mountSecondaryOnDemand(eng *agent.Engine) {
+	a.refuseMount(eng.Account.ID, "")
 	// The same order as the shown account (onDemandRootOrder). The account
 	// folder only counts once it has been mounted: in "choose" mode it is the
 	// PARENT of the account's live folders, and mounting that would lay
-	// placeholders over them.
+	// placeholders over them. (Switching this account to virtual files records
+	// the folder the user was shown as its root, so it is found before this.)
 	base := eng.StoredBaseDir()
 	if base != "" && !cfapi.ShellSyncRootRegistered(base) {
 		base = ""
@@ -649,17 +697,23 @@ func (a *App) mountSecondaryOnDemand(eng *agent.Engine) {
 		usable := unchosenUsable(cfapi.ShellSyncRootRegistered, accountCount() <= 1)
 		root = suggestAccountFolder(home, eng.Account.LoginName, claimed, usable)
 		if root == "" {
+			a.refuseMount(eng.Account.ID, "There is no free, empty folder to use for this account. Choose a folder for it in Settings.")
 			a.warnNoFolder(eng)
 			return
 		}
-		if err := eng.AddSyncPair(root, ""); err != nil {
+		// Recorded so the location is stable across launches, and as a
+		// whole-account folder for live mode to pick up later. Put away, not
+		// added: this account must have no live pair while its files are virtual.
+		err := errors.Join(eng.SetOnDemandRoot(root), eng.ParkPairs([]config.SyncPair{{LocalDir: root}}))
+		if err != nil {
 			slog.Warn("secondary on-demand: could not record account root", "account", eng.Account.LoginName, "err", err)
 		}
 	} else if !a.rootReady(eng, root) {
 		return // renamed or moved away: wait for it rather than re-create it
 	}
 	if msg := a.syncClashFor(eng.Account.ID, root); msg != "" {
-		a.warnFolderClash(eng, root, msg)
+		a.refuseShared(eng.Account.ID, msg)
+		a.warnFolderClash(eng.Account, root, msg)
 		return
 	}
 	if eng.StoredBaseDir() == "" {
@@ -672,12 +726,13 @@ func (a *App) mountSecondaryOnDemand(eng *agent.Engine) {
 }
 
 // unmountAccount disconnects one account's on-demand mounts (used when only
-// that account stops, e.g. auth loss or removal).
+// that account stops, e.g. auth loss, removal or a mode switch).
 func (a *App) unmountAccount(accountID string) {
 	for dir, m := range a.mounts() {
 		if m.accountID != accountID {
 			continue
 		}
+		a.stopConvert(m)
 		if w := a.watcherOf(m); w != nil {
 			w.Close()
 		}
@@ -695,25 +750,18 @@ func (a *App) unmountAccount(accountID string) {
 	a.refreshOverlayRoots()
 }
 
-// refreshOverlayRoots tells the engine which folders the Explorer shell
-// extension should get a real status for. On-demand mode has no sync pairs —
-// entering it clears them so the watcher cannot fight the Cloud Files provider —
-// and FileStatus keys off pairs, so without this every file in a virtual-files
-// folder is reported as "none" and never gets a status icon.
-//
-// Every mount is registered against the PRIMARY engine, which is the one
-// serving the overlay pipe. For a secondary account's mount that means the
-// in-flight/blocked detail comes from the wrong engine, so a file mid-transfer
-// may show as in-sync; the alternative is no icon at all on those folders.
+// refreshOverlayRoots tells each engine which virtual-files folders of its own
+// account the Explorer shell extension should get a real status for. On-demand
+// mode has no sync pairs — entering it clears them so the watcher cannot fight
+// the Cloud Files provider — and FileStatus keys off pairs, so without this every
+// file in a virtual-files folder is reported as "none" and never gets a status
+// icon.
 func (a *App) refreshOverlayRoots() {
-	if a.eng == nil {
-		return
+	byAcct := map[string][]string{}
+	for dir, m := range a.mounts() {
+		byAcct[m.accountID] = append(byAcct[m.accountID], dir)
 	}
-	dirs := make([]string, 0, len(a.mounts()))
-	for dir := range a.mounts() {
-		dirs = append(dirs, dir)
-	}
-	a.eng.SetOverlayRoots(dirs)
+	a.eachEngine(func(e *agent.Engine) { e.SetOverlayRoots(byAcct[e.Account.ID]) })
 }
 
 // accountConfigured reports whether id is still in the accounts file. One that
@@ -1071,36 +1119,41 @@ func (a *App) ThemeColor() string {
 // OnDemandSupported reports whether on-demand files can be configured here.
 func (a *App) OnDemandSupported() bool { return cfapi.Supported() }
 
-// GetSyncMode returns "live" (default) or "ondemand".
+// GetSyncMode returns the shown account's mode, "live" or "ondemand" (with no
+// account running, the default one's). Each account has its own: ListAccounts
+// carries every account's, and modeOf is what decides how one is synced.
 func (a *App) GetSyncMode() string {
-	if pm := a.policyNow().SyncMode; pm != "" {
-		return pm // admin-enforced file-availability mode
-	}
-	if d, err := config.Resolve(); err == nil {
-		if s, e := d.LoadSettings(); e == nil && s.SyncMode != "" {
-			return s.SyncMode
+	id := a.shownID()
+	if id == "" {
+		if def, ok := defaultAccount(); ok {
+			id = def.ID
 		}
 	}
-	return "live"
+	mode, err := a.modeOf(id)
+	if err != nil {
+		slog.Warn("could not read the account's file availability", "err", err)
+		return config.ModeLive
+	}
+	return mode
 }
 
-// SetSyncMode switches the account between "live" and "ondemand". On-demand
-// clears any live sync pairs (the Cloud Files provider owns the files; an
-// overlapping pair would fight the placeholder watcher) and mounts the account
-// folder. Switching back to live unmounts it. Local files are left in place.
+// SetSyncMode switches one account between "live" and "ondemand" and carries
+// the commands around that (scan, adopt, revert, start fresh, cancel; see
+// modeCommand). On-demand puts the account's live sync pairs away (the Cloud
+// Files provider owns the files; an overlapping pair would fight the
+// placeholder watcher) and mounts its folder; switching back unmounts it. Local
+// files are left in place, and no other account is touched.
+//
+// "acct:<id>\n<command>" names the account; without it the command is for the
+// shown one.
 func (a *App) SetSyncMode(mode string) string {
-	// Backup mode is per FOLDER, so its sub-commands carry the local directory
-	// after the colon. Each needs its own explicit prefix case: an unmatched
-	// string falls through and is persisted as Settings.SyncMode, which unmounts
-	// every on-demand root and restarts the stack under a mode that does not
-	// HasPrefix cases can't sit in the switch below (it switches on the whole
-	// value), so this is a separate, equally explicit switch — an unmatched
-	// string would otherwise fall through and be persisted as the sync mode.
+	// These carry their argument after a colon, so they can't sit in the switch
+	// below, which goes by the whole value.
 	//
-	// Matched BEFORE the file-availability policy check because resuming a
-	// paused folder is not a file-availability mode and that policy has no
-	// business gating it: an admin who pins the fleet to "live" must not make a
-	// frozen folder impossible to resume.
+	// Matched before anything asks the file-availability policy, because
+	// resuming a paused folder is not a file-availability mode and that policy
+	// has no business gating it: an admin who pins the fleet to "live" must not
+	// make a frozen folder impossible to resume.
 	switch {
 	case strings.HasPrefix(mode, "guard-resume:"):
 		return a.resumeFrozen(parseGuardResume(strings.TrimPrefix(mode, "guard-resume:")))
@@ -1109,53 +1162,10 @@ func (a *App) SetSyncMode(mode string) string {
 		// mode either, so the policy below has no say over it.
 		return a.setCloneFirst(strings.TrimPrefix(mode, cloneFirstPrefix))
 	}
-	if a.policyNow().SyncMode != "" {
-		return "File availability is managed by your organisation."
-	}
-	// Adopt sub-modes ride on this method's existing string argument rather than
-	// adding App methods, because regenerating the Wails bindings has broken a
-	// release before (0.1.0.97). They are NOT persisted as a sync mode.
+	acct, mode := parseAcctCommand(mode)
+	// Sub-commands ride on this method's string argument rather than being App
+	// methods of their own (no new bindings); none is ever stored as a mode.
 	switch mode {
-	case "ondemand-scan":
-		return a.scanAdopt()
-	case "ondemand-adopt":
-		return a.adoptAndSwitch()
-	case "ondemand-fresh":
-		// Switch to virtual files WITHOUT keeping the local copies: baselines
-		// wiped first, folder cleared, mount starts empty. The UI confirms the
-		// deletion (with local-only counts) before sending this.
-		return a.freshOndemand()
-	case "live-fresh":
-		// Switch to live files WITHOUT converting: folder cleared, everything
-		// re-downloads. UI-confirmed like ondemand-fresh.
-		return a.freshLive()
-	case "live-scan":
-		return a.scanRevert()
-	case "live-revert":
-		return a.revertAndSwitch()
-	case "revert-cancel":
-		for _, m := range a.mounts() {
-			if m.convertCancel != nil {
-				m.convertCancel()
-			}
-		}
-		return ""
-	case "ondemand-cancel":
-		// Drops a held plan AND aborts an in-flight scan (the scanning overlay's
-		// Cancel) — the crawl stops server-side rather than burning PROPFINDs
-		// for a result nobody will read.
-		a.pendingAdopt = nil
-		a.adoptScanMu.Lock()
-		if a.adoptScanCancel != nil {
-			a.adoptScanCancel()
-		}
-		a.adoptScanMu.Unlock()
-		// Setup asked about a folder it had recorded provisionally; the answer
-		// is no, so the account goes back to the folder it had before.
-		if a.eng != nil {
-			a.restoreSetupFolder(a.eng)
-		}
-		return ""
 	case "badges-enable":
 		// One UAC consent registers the Explorer corner badges — the piece an
 		// MSIX cannot self-register (see badges.go). Offered in live mode when
@@ -1189,76 +1199,7 @@ func (a *App) SetSyncMode(mode string) string {
 		// user instead of vanishing.
 		return a.releaseAllLocks()
 	}
-	var prevMode string
-	if d, err := config.Resolve(); err == nil {
-		_ = d.UpdateSettings(func(s *config.Settings) {
-			prevMode = s.SyncMode
-			s.SyncMode = mode
-		})
-	}
-	// The mode shapes every account's engine setup (live pairs vs virtual
-	// roots), so restart the stack under the new mode: start() mounts the
-	// primary and startSecondaries() handles the background accounts.
-	//
-	// Every step logs before it runs: this sequence once hung permanently on a
-	// live install with the log silent, leaving nothing to diagnose from. The
-	// last breadcrumb printed names the step that never returned.
-	// Only leaving virtual files unregisters the roots (the revert that comes
-	// with it is the point). Re-applying virtual files, which account setup
-	// does, keeps every registration: unregistering here flattened every
-	// account's folder whenever an account was added (GitHub #11).
-	before := a.mountedRoots()
-	if mode == "ondemand" {
-		slog.Info("sync mode switch: disconnecting on-demand roots (registrations kept)", "to", mode)
-		a.disconnectAllOnDemand()
-	} else {
-		slog.Info("sync mode switch: unmounting on-demand roots", "to", mode)
-		a.unmountAllOnDemand()
-	}
-	slog.Info("sync mode switch: stopping engine")
-	a.stopEngine()
-	slog.Info("sync mode switch: restarting stack")
-	a.start(a.ctx)
-	slog.Info("sync mode switch: stack restarted")
-	if mode == "ondemand" {
-		a.unregisterAbandonedRoots(before)
-	}
-	if a.eng == nil {
-		return "couldn't restart syncing — check the logs"
-	}
-	// A failed account mount must not read as success: without this check the
-	// switch reports OK while nothing is virtual — and an adopt would run
-	// against an unmounted folder. The most common cause is another sync
-	// provider still owning the folder (Windows allows one per folder).
-	if mode == "ondemand" {
-		if !cfapi.Supported() {
-			return "Virtual files aren't supported on this system."
-		}
-		if !a.shownAccountMounted() {
-			if a.mountRefused != "" {
-				return a.mountRefused
-			}
-			return "Couldn't take over the folder for virtual files. If another sync app (like the official Nextcloud client or OneDrive) is still syncing this folder, sign out of it or uninstall it first, then switch again."
-		}
-	}
-	if mode == "live" {
-		a.maybeOfferBadges()
-		// The pairs the on-demand switch parked were restored by start() above
-		// (prepareLivePairs), for every account: a mode round-trip must hand the
-		// user back their folder setup. Takeover re-adopts the (now plain) files
-		// against the surviving baseline, so nothing re-downloads.
-		a.rebuildTrayMenu()
-	}
-	// A registered (or just-unregistered) sync root only reaches Explorer at
-	// process start — verified live 2026-08-22: a fresh window in the old
-	// Explorer process never gains the Status column; a fresh process shows it
-	// fully populated. Offer a restart whenever this switch changed the
-	// registration; gated on the PREVIOUS mode so a first-run "live" setup
-	// (no root ever existed) doesn't toast for nothing.
-	if (mode == "ondemand" && prevMode != "ondemand") || (mode == "live" && prevMode == "ondemand") {
-		a.offerExplorerRestart()
-	}
-	return ""
+	return a.modeCommand(acct, mode)
 }
 
 // offerExplorerRestart raises a clickable toast to restart File Explorer so it
@@ -1301,12 +1242,17 @@ func (a *App) scheduleStartRetry(ctx context.Context) {
 				return
 			case <-time.After(delay):
 			}
-			if a.eng != nil {
-				return // something else (a sign-in, a mode switch) brought it up
-			}
-			slog.Info("retrying engine start", "after", delay)
-			a.start(ctx)
-			if a.eng != nil {
+			up := func() bool {
+				a.engineMu.Lock()
+				defer a.engineMu.Unlock()
+				if a.eng != nil {
+					return true // something else (a sign-in, a mode switch) brought it up
+				}
+				slog.Info("retrying engine start", "after", delay)
+				a.start(ctx)
+				return a.eng != nil
+			}()
+			if up {
 				a.emit("activity")
 				return
 			}
@@ -1317,22 +1263,22 @@ func (a *App) scheduleStartRetry(ctx context.Context) {
 	}()
 }
 
-// clearLivePairs removes every configured live sync pair (config + its watcher)
-// without deleting local files. Used when entering on-demand mode.
-func (a *App) clearLivePairs() {
-	if a.eng == nil {
-		return
-	}
-	pairs, _ := a.eng.Pairs()
+// clearLivePairs removes every configured live sync pair of an account (config +
+// its watcher) without deleting local files. Used when entering on-demand mode.
+func (a *App) clearLivePairs(eng *agent.Engine) {
+	pairs, _ := eng.Pairs()
 	// Remember what we're clearing so switching back to live restores the
 	// user's folder setup instead of silently forgetting it (bit Adam twice).
+	// If it can't be remembered it stays where it is: the pair gate keeps it
+	// from syncing for as long as the account uses virtual files.
 	if len(pairs) > 0 {
-		if err := a.eng.ParkPairs(pairs); err != nil {
-			slog.Warn("could not remember the live folder setup", "err", err)
+		if err := eng.ParkPairs(pairs); err != nil {
+			slog.Warn("could not remember the live folder setup; leaving it in place", "account", eng.Account.LoginName, "err", err)
+			return
 		}
 	}
 	for _, p := range pairs {
-		if err := a.eng.RemoveSyncFolder(p.RemoteRoot, false); err != nil {
+		if err := eng.RemoveSyncFolder(p.RemoteRoot, false); err != nil {
 			slog.Warn("clear live pair", "remote", p.RemoteRoot, "err", err)
 			continue
 		}
@@ -1340,8 +1286,8 @@ func (a *App) clearLivePairs() {
 		// tree — Windows refuses nested sync roots, and the registration
 		// survives restarts, so this cannot rely on it having been made by this
 		// process.
-		a.eng.DisableStatusIcons(p.LocalDir)
-		slog.Info("cleared live sync pair for on-demand mode", "remote", p.RemoteRoot, "local", p.LocalDir)
+		a.dropStatusRoot(eng, p.LocalDir)
+		slog.Info("cleared live sync pair for on-demand mode", "account", eng.Account.LoginName, "remote", p.RemoteRoot, "local", p.LocalDir)
 	}
 	a.rebuildTrayMenu()
 }
@@ -1377,7 +1323,7 @@ func parseGuardResume(arg string) (acct, localDir string) {
 
 // --- On-demand (virtual files): one account-level mount ---
 //
-// On-demand is a single account mode (Settings.SyncMode == "ondemand"): the
+// On-demand is a mode of the whole account (modeOf(id) == "ondemand"): the
 // account's local folder (BaseDir) is mounted as one whole-account cloud sync
 // root. It's set at account setup and reconnected automatically every launch —
 // there is no per-folder mount tool.
@@ -1388,7 +1334,8 @@ func (a *App) mountAccountOnDemand() {
 	if a.eng == nil || !cfapi.Supported() {
 		return
 	}
-	a.mountRefused = ""
+	id := a.eng.Account.ID
+	a.refuseMount(id, "")
 	dir := onDemandRootOrder(wholeAccountPair(a.eng), a.eng.OnDemandRoot(), a.eng.StoredBaseDir())
 	if dir != "" && a.mount(dir) != nil {
 		return
@@ -1412,7 +1359,7 @@ func (a *App) mountAccountOnDemand() {
 		dir = suggestAccountFolder(home, a.eng.Account.LoginName, nil,
 			unchosenUsable(cfapi.ShellSyncRootRegistered, true))
 		if dir == "" {
-			a.mountRefused = "There is no free, empty folder to use for this account. Choose a folder for it in Settings."
+			a.refuseMount(id, "There is no free, empty folder to use for this account. Choose a folder for it in Settings.")
 			a.warnNoFolder(a.eng)
 			return
 		}
@@ -1422,8 +1369,8 @@ func (a *App) mountAccountOnDemand() {
 	// Never mount a folder another account is syncing: both would then own
 	// one folder and see each other's files as their own (GitHub #11).
 	if msg := a.syncClashFor(a.eng.Account.ID, dir); msg != "" {
-		a.mountRefused = msg
-		a.warnFolderClash(a.eng, dir, msg)
+		a.refuseShared(id, msg)
+		a.warnFolderClash(a.eng.Account, dir, msg)
 		return
 	}
 	// Record the folder, so the account mounts the same one every time rather
@@ -1523,12 +1470,19 @@ func (r *hydrateReadCloser) Close() error {
 	return r.ReadCloser.Close()
 }
 
+var errNotVirtual = errors.New("the account doesn't use virtual files")
+
 // mountOnDemandWith connects localDir as a cloud sync root mirroring remoteRoot
 // on the given account's engine, and starts the write-back watcher. Each
 // account's mounts use that account's own etag/fileid stores.
 func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *etagStore, localDir, remoteRoot string) error {
 	if !cfapi.Supported() {
 		return fmt.Errorf("on-demand files aren't supported on this system")
+	}
+	// The one way in for every mount, so the last word on it: an account whose
+	// files are live, or whose mode can't be read, never gets one.
+	if mode, err := a.modeOf(eng.Account.ID); err != nil || mode != config.ModeOnDemand {
+		return fmt.Errorf("not mounting virtual files for an account in %q mode: %w", mode, errors.Join(errNotVirtual, err))
 	}
 	if err := os.MkdirAll(localDir, 0o755); err != nil {
 		return err
@@ -1893,13 +1847,14 @@ func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *e
 	// the same goroutine, preserving the ordering). The mount is already
 	// registered above, so unmounting works throughout; unmount cancels the
 	// conversion via m.convertCancel.
-	if pending := a.preMountAdopt; pending != nil && pending.dir == localDir {
-		a.preMountAdopt = nil
+	if pending := a.takeStagedAdopt(eng.Account.ID, localDir); pending != nil {
 		cctx, cancel := context.WithCancel(a.ctx)
-		m.convertCancel = cancel
+		a.setConvertCancel(m, cancel)
+		job := a.takeOverJob(eng.Account.ID, jobConvert, cancel, false)
+		job.total.Store(int64(len(pending.plan.Entries)))
 		slog.Info("adopt: converting existing files in the background",
 			"files", len(pending.plan.Entries), "dir", localDir)
-		go a.runAdoptConvert(cctx, m, pending.plan, localDir, root, up, startWatcher, false)
+		go a.runAdoptConvert(cctx, job, m, pending.plan, localDir, root, up, startWatcher, false)
 		return nil
 	}
 	// An adopt interrupted by a shutdown owes its conflicts and dead stubs
@@ -1907,12 +1862,14 @@ func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *e
 	// conflict rename or stub delete seen by the watcher would reach the server.
 	if entries := loadAdoptResume(eng.Account.ID, localDir, root); len(entries) > 0 {
 		cctx, cancel := context.WithCancel(a.ctx)
-		m.convertCancel = cancel
+		a.setConvertCancel(m, cancel)
+		job := a.takeOverJob(eng.Account.ID, jobConvert, cancel, true)
+		job.total.Store(int64(len(entries)))
 		slog.Info("adopt: resuming an interrupted conversion", "entries", len(entries), "dir", localDir)
 		// The escaper is read per call, as the watcher's Encode is: the user can
 		// change disguised types between the scan and this resume.
 		plan := vfs.ResumePlan(entries, func(rel string) string { return eng.Escaper().Encode(rel) })
-		go a.runAdoptConvert(cctx, m, plan, localDir, root, up, startWatcher, true)
+		go a.runAdoptConvert(cctx, job, m, plan, localDir, root, up, startWatcher, true)
 		return nil
 	}
 	a.setWatcher(m, startWatcher())
@@ -2199,14 +2156,12 @@ func (a *App) pauseChangedOnDemand() {
 
 // disconnectAllOnDemand pauses every mount WITHOUT touching its registration:
 // placeholders keep their cloud state and the next launch reconnects in place.
-// This is the shutdown/auth-loss/account-switch path. Full unmountAllOnDemand
-// (below) unregisters, and Windows then strips the cloud state from the whole
-// tree - correct only when leaving virtual-files mode or signing out.
+// This is the shutdown/auth-loss/account-switch path. unmountOnDemandFor
+// unregisters, and Windows then strips the cloud state from the whole tree -
+// correct only for an account leaving virtual-files mode or signing out.
 func (a *App) disconnectAllOnDemand() {
 	for dir, m := range a.mounts() {
-		if m.convertCancel != nil {
-			m.convertCancel()
-		}
+		a.stopConvert(m)
 		if w := a.watcherOf(m); w != nil {
 			w.Close()
 		}
@@ -2216,33 +2171,6 @@ func (a *App) disconnectAllOnDemand() {
 		cfapi.Disconnect(dir, m.connKey)
 		a.dropMount(dir)
 		slog.Info("on-demand mount disconnected (registration kept)", "dir", dir)
-	}
-	a.refreshOverlayRoots()
-}
-
-// unmountAllOnDemand permanently unmounts (mode switch away from virtual files,
-// sign-out). The registration is removed and Windows strips placeholder state
-// from the tree - by design here; use disconnectAllOnDemand everywhere else.
-func (a *App) unmountAllOnDemand() {
-	for dir, m := range a.mounts() {
-		if m.convertCancel != nil {
-			m.convertCancel() // stop a background adopt conversion first
-		}
-		if w := a.watcherOf(m); w != nil {
-			w.Close()
-		}
-		if m.healCancel != nil {
-			m.healCancel()
-		}
-		cfapi.Unmount(dir, m.connKey)
-		// Unregistering strips the cloud state from the whole tree, so an
-		// unfinished adopt has nothing left to resume into; a later switch back
-		// scans afresh.
-		clearAdoptResume(m.accountID)
-		// Nor is the folder a virtual-files root any more: a switch back must
-		// not prefer it over a folder chosen since.
-		forgetOnDemandRoot(m.accountID)
-		a.dropMount(dir)
 	}
 	a.refreshOverlayRoots()
 }
@@ -2873,7 +2801,19 @@ func (a *App) SyncNow() {
 }
 
 // Paused reports whether syncing is paused.
-func (a *App) Paused() bool { return a.eng != nil && a.eng.Paused() }
+func (a *App) Paused() bool {
+	if eng := a.eng; eng != nil {
+		return eng.Paused()
+	}
+	// The shown account is restarting or couldn't start; the pause is one
+	// switch for every account, so any background one knows it.
+	for _, se := range a.secs() {
+		if se.eng != nil {
+			return se.eng.Paused()
+		}
+	}
+	return false
+}
 
 // eachEngine runs f on every running account engine, the shown account's and
 // the background ones. Pause and quiet hours are one switch for the whole app
@@ -3777,6 +3717,12 @@ func (a *App) Diagnostics() DiagnosticsDTO {
 		return DiagnosticsDTO{LastStatus: "Not signed in"}
 	}
 	d := a.eng.Diagnostics()
+	// The shown account's own file-availability change (setup's overlay reads
+	// it here); the account list carries every account's.
+	progress := map[string][2]int{}
+	if kind, done, total := a.jobProgress(a.eng.Account.ID); kind != "" {
+		progress[kind] = [2]int{done, total}
+	}
 	dto := DiagnosticsDTO{
 		ServerURL:         d.ServerURL,
 		ServerVersion:     d.ServerVersion,
@@ -3785,11 +3731,11 @@ func (a *App) Diagnostics() DiagnosticsDTO {
 		PushConnected:     d.PushConnected,
 		LastStatus:        d.LastStatus,
 		LastSync:          "—",
-		AdoptScanDirs:     int(a.adoptScanDirs.Load()),
-		AdoptConvertDone:  int(a.adoptConvertDone.Load()),
-		AdoptConvertTotal: int(a.adoptConvertTotal.Load()),
-		RevertDone:        int(a.revertDone.Load()),
-		RevertTotal:       int(a.revertTotal.Load()),
+		AdoptScanDirs:     progress[jobScan][0],
+		AdoptConvertDone:  progress[jobConvert][0],
+		AdoptConvertTotal: progress[jobConvert][1],
+		RevertDone:        progress[jobRevert][0],
+		RevertTotal:       progress[jobRevert][1],
 		Route:             d.Route,
 		RouteReason:       d.RouteReason,
 		LocalAddress:      d.LocalAddress,
@@ -4800,8 +4746,7 @@ func (a *App) SidebarEnabled() bool { return a.sidebarWanted() }
 
 func (a *App) sidebarWanted() bool {
 	recorded, _, _ := sidebarChoice()
-	cloudRoot := a.GetSyncMode() == "ondemand" || cfapi.ShellSyncRootRegistered(a.baseDirOf(a.eng))
-	return sidebarWantedFrom(recorded, cloudRoot, shellns.Enabled())
+	return sidebarWantedFrom(recorded, len(a.cloudAccounts()) > 0, shellns.Enabled())
 }
 
 // sidebarWantedFrom is the rule behind SidebarEnabled: a recorded choice wins;
@@ -4845,7 +4790,7 @@ func rememberSidebar(on bool, target string) {
 
 // SetSidebar shows or hides the OtherSync entry in the Explorer navigation pane.
 //
-// Which entry depends on the folder. A cloud sync root (on-demand mode, or a
+// Which entry depends on each account's folder. A cloud sync root (on-demand mode, or a
 // live folder with a status root) is given a node by Windows itself when the
 // root is registered, and that node is what the user sees: the choice is
 // applied to it through its pinned-to-tree flag, and any delegate-folder entry
@@ -4857,46 +4802,78 @@ func rememberSidebar(on bool, target string) {
 // beside a sync root was already stood down, so in on-demand mode it changed
 // nothing on screen whichever way it was set (issue #7).
 func (a *App) SetSidebar(on bool) string {
-	target := a.baseDirOf(a.eng)
-	if a.GetSyncMode() == "ondemand" || cfapi.ShellSyncRootRegistered(target) {
-		if err := a.removeSidebarEntries(); err != nil {
-			return err.Error()
-		}
-		// Each account's folder has its own node; an account the user hid
-		// stays hidden when the sidebar is turned on.
-		if err := a.pinCloudRoots(target, on); err != nil {
-			return err.Error()
-		}
-		// Recorded as the sentinel: if the folder later stops being a sync
-		// root, syncSidebar sees an unapplied target and puts our own entry back.
-		rememberSidebar(on, sidebarSyncRoot)
-		return ""
-	}
-	if !on {
-		if err := a.removeSidebarEntries(); err != nil {
-			return err.Error()
-		}
-		rememberSidebar(false, "")
-		return ""
-	}
-	// Every account with a folder gets its own entry.
-	if err := a.applySidebarEntries(); err != nil {
+	cloud := a.cloudAccounts()
+	if err := a.applySidebar(on, cloud); err != nil {
 		return err.Error()
 	}
-	rememberSidebar(true, "")
+	target := ""
+	if len(cloud) > 0 {
+		target = sidebarSyncRoot
+	}
+	rememberSidebar(on, target)
 	return ""
 }
 
-// syncSidebar makes the navigation pane match the user's choice for the current
-// base dir. Called on startup (after the mount — see start), after a mode
-// switch (which restarts through start) and after a folder move.
+// cloudAccounts lists the accounts whose folder is a cloud sync root, so whose
+// sidebar entry is Windows' own. An account that uses virtual files counts
+// whether or not it is registered yet: its folder is always mounted as one, so
+// asking the registry instead would make this depend on call ordering. So does
+// one whose mode can't be read: an entry of ours could end up beside Windows'.
+func (a *App) cloudAccounts() map[string]bool {
+	out := map[string]bool{}
+	d, st, ok := accountsAndDirs()
+	if !ok {
+		return out
+	}
+	for _, acc := range st.Accounts {
+		mode, err := a.modeOf(acc.ID)
+		if err != nil || mode == config.ModeOnDemand || cfapi.ShellSyncRootRegistered(baseDirFromDisk(d, acc.ID)) {
+			out[acc.ID] = true
+		}
+	}
+	return out
+}
+
+// applySidebar makes every account's entry match on: Windows' own node for the
+// accounts in cloud, ours for the others.
+//
+// Beside a cloud sync root any entry of ours is dropped. With no live account
+// the removal is unconditional, NOT behind shellns.Enabled(): that function
+// reads the package's private hive inside the MSIX container and so cannot see
+// the real entry. Nor is it skipped when a previous launch recorded it as done:
+// trusting our own record risks never retrying a removal that silently failed,
+// a permanent duplicate, while the cost of retrying is one task run per launch
+// (a second or two, waited for).
+func (a *App) applySidebar(on bool, cloud map[string]bool) error {
+	var err error
+	if !on || (len(cloud) > 0 && len(a.wantedSidebarEntries(cloud)) == 0) {
+		err = a.removeSidebarEntries()
+	} else {
+		err = a.applySidebarEntries(cloud)
+	}
+	if err != nil || len(cloud) == 0 {
+		return err
+	}
+	fallback := ""
+	if cloud[a.shownID()] {
+		fallback = a.baseDirOf(a.eng)
+	}
+	// Each account's folder has its own node; an account the user hid stays
+	// hidden when the sidebar is turned on.
+	return a.pinCloudRoots(fallback, on)
+}
+
+// syncSidebar makes the navigation pane match the user's choice for every
+// account's folder. Called on startup (after the mounts — see start), after a
+// mode switch and after a folder move. Accounts with virtual files and accounts
+// with live ones can stand side by side, each kind with its own sort of entry.
 //
 // Beside a cloud sync root the node is Windows' own, created pinned into the
 // pane with every fresh registration (a first mount, a mode switch, a move, a
 // sign-in after "start fresh"), so a recorded "off" has to be re-applied here
 // or the entry comes back. A plain restart registers the same root again and
 // leaves the flag alone (checked on a real machine). Our own entry is dropped
-// there regardless — see below.
+// there regardless — see applySidebar.
 //
 // For a plain live folder the entry is ours, (re)written when the user has it
 // on and the record says it is not yet applied for this folder. That record,
@@ -4908,57 +4885,23 @@ func (a *App) syncSidebar() {
 	if !shellns.Supported() {
 		return
 	}
-	target := a.baseDirOf(a.eng)
-	if target == "" {
+	if _, _, ok := accountsAndDirs(); !ok {
+		return // can't tell whose entries should be there: change none
+	}
+	cloud := a.cloudAccounts()
+	if len(cloud) == 0 && !a.sidebarWanted() {
 		return
 	}
-	// A cloud sync root already supplies the navigation-pane entry, so drop ours
-	// rather than sit beside it. This also cleans up after an upgrade: installs
-	// that had the sidebar on before the folder became a sync root are carrying
-	// a duplicate right now.
-	//
-	// Unregister is called unconditionally, NOT behind shellns.Enabled(): that
-	// function reads the package's private hive inside the MSIX container and so
-	// cannot see the real entry. Unregister is idempotent, so calling it when
-	// there is nothing to remove costs nothing.
-	//
-	// On-demand mode counts as a sync root whether or not the registration has
-	// happened yet: in that mode the account folder is always mounted as one, so
-	// asking the registry instead would make this depend on call ordering.
-	if a.GetSyncMode() == "ondemand" || cfapi.ShellSyncRootRegistered(target) {
-		// Deliberately NOT skipped when a previous launch already recorded the
-		// stand-down. There is no reliable way from inside the container to ask
-		// whether the entry is really gone -- shellns.Enabled() reads the merged
-		// package hive and skews positive -- so trusting our own record risks
-		// never retrying a removal that silently failed. The cost of getting it
-		// wrong that way is a permanent duplicate; the cost of retrying is one
-		// task run per launch (a second or two, waited for).
-		if err := a.removeSidebarEntries(); err != nil {
-			slog.Warn("could not drop the duplicate navigation-pane entry", "err", err)
-			return // leave the record alone so the next launch retries
-		}
-		slog.Info("removed the duplicate navigation-pane entry; the cloud sync root provides it", "dir", target)
-		recorded, _, _ := sidebarChoice()
-		on := true // never chosen: Windows shows the node, and SidebarEnabled says so
-		if recorded != nil {
-			on = *recorded
-		}
-		if err := a.pinCloudRoots(target, on); err != nil {
-			slog.Warn("could not apply the sidebar choice to every cloud folder's entry", "err", err)
-			if recorded != nil {
-				return
-			}
-		}
+	// Never chosen, beside a cloud root: Windows shows its node, and
+	// SidebarEnabled says so.
+	recorded, _, _ := sidebarChoice()
+	on := recorded == nil || *recorded
+	if err := a.applySidebar(on, cloud); err != nil {
+		slog.Warn("could not apply the sidebar choice to every account's entry", "err", err)
+		return // leave the record alone so the next launch retries
+	}
+	if len(cloud) > 0 {
 		rememberSidebar(on, sidebarSyncRoot)
-		return
-	}
-	if !a.sidebarWanted() {
-		return
-	}
-	// One entry per account, each written only when it differs from the
-	// record (see applySidebarEntries).
-	if err := a.applySidebarEntries(); err != nil {
-		slog.Warn("sidebar entries not all applied", "err", err)
 	}
 }
 
@@ -5269,9 +5212,23 @@ type AccountEntryDTO struct {
 	SidebarName  string `json:"sidebarName"`
 	SidebarAuto  string `json:"sidebarAuto"`
 	SidebarLabel string `json:"sidebarLabel"`
+	// SyncMode is the account's file availability, "live" or "ondemand" (""
+	// if it couldn't be read). Switching is what is being done about changing
+	// it: "" (nothing), "scan", "convert", "revert", "switch" or "finish", with
+	// SwitchDone of SwitchTotal files (folders checked, for a scan).
+	SyncMode    string `json:"syncMode"`
+	Switching   string `json:"switching"`
+	SwitchDone  int    `json:"switchDone"`
+	SwitchTotal int    `json:"switchTotal"`
 	// SidebarShown is whether this account has an entry in the sidebar when
 	// the sidebar option is on (the user can hide one account's).
 	SidebarShown bool `json:"sidebarShown"`
+	// StillVirtual says why an account on live files has a folder that isn't
+	// syncing yet because it still holds virtual files ("" = it has none).
+	StillVirtual string `json:"stillVirtual"`
+	// NotMounted says why an account on virtual files has no folder connected,
+	// so that nothing in it syncs or opens ("" = it is connected).
+	NotMounted string `json:"notMounted"`
 }
 
 // accountEntry builds one account's list entry. The engine-derived fields
@@ -5312,9 +5269,24 @@ func (a *App) ListAccounts() []AccountEntryDTO {
 	out := make([]AccountEntryDTO, 0, len(st.Accounts))
 	for _, ac := range st.Accounts {
 		eng, _ := a.acctEngine(ac.ID) // nil (and an error we don't need) when not running
-		out = append(out, accountEntry(ac, st.Accounts, def.ID, a.acctStatus[ac.ID], eng))
+		e := accountEntry(ac, st.Accounts, def.ID, a.acctStatus[ac.ID], eng)
+		e.SyncMode, _ = a.modeOf(ac.ID)
+		e.Switching, e.SwitchDone, e.SwitchTotal = a.jobProgress(ac.ID)
+		a.sayHeld(&e)
+		out = append(out, e)
 	}
 	return out
+}
+
+// sayHeld puts on an account's entry why it isn't syncing, if it is held back.
+func (a *App) sayHeld(e *AccountEntryDTO) {
+	e.StillVirtual = a.liveHold(e.ID)
+	e.NotMounted = a.notMounted(e.ID)
+	if e.Status == "Up to date" {
+		if held := a.heldStatus(e.ID); held != "" {
+			e.Status = held
+		}
+	}
 }
 
 // SwitchAccount makes the given account the primary one — the account the
@@ -5322,6 +5294,12 @@ func (a *App) ListAccounts() []AccountEntryDTO {
 // syncing regardless (the previous primary continues as a background
 // secondary); each keeps its own sync folders, state database, and caches.
 func (a *App) SwitchAccount(id string) string {
+	// It restarts every account, which would cut a change of files short.
+	if msg := a.switchUnderWay(""); msg != "" {
+		return msg
+	}
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
 	d, err := config.Resolve()
 	if err != nil {
 		return err.Error()
@@ -5444,9 +5422,13 @@ func signOutRoute(st *account.Store, shownID, acct string) (target string, shown
 // signOutOther signs out an account that is not the shown one: it never
 // touches the shown account's engine, mounts or data.
 func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
+	a.cancelJob(id, jobScan)
 	// Its sync state would be cleared from under a running engine.
 	if id == a.shownID() {
 		return "that account is shown — it can't be signed out on its own"
+	}
+	if !a.stopFinish(id) {
+		return msgStillFinishing
 	}
 	// Its virtual-files root goes with it: left registered, it stays in the
 	// Explorer sidebar pointing at a folder nothing syncs (GitHub #10).
@@ -5464,8 +5446,7 @@ func (a *App) signOutOther(d config.Dirs, id string, clearData bool) string {
 	}
 	a.stopSecondary(id)
 	// Folders held back because the removed account used them too can sync
-	// again: re-ask the gate now rather than at the next start. Live mode only;
-	// in on-demand mode an account's pairs must never get live watchers.
+	// again: re-ask the gate now rather than at the next start.
 	a.regateAll()
 	a.emit("account")
 	return ""
@@ -5526,12 +5507,25 @@ func (a *App) SignOut(acct string, clearData bool) string {
 	if err != nil {
 		return err.Error()
 	}
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
 	target, shown, msg := signOutRoute(st, a.shownID(), acct)
 	if msg != "" {
 		return msg
 	}
+	// Signing out the shown account restarts the others too.
+	busy := target
+	if shown {
+		busy = ""
+	}
+	if msg := a.switchUnderWay(busy); msg != "" {
+		return msg
+	}
 	if !shown {
 		return a.signOutOther(d, target, clearData)
+	}
+	if !a.stopFinish(target) {
+		return msgStillFinishing
 	}
 	// Unmount only the account signing out; the others keep their roots
 	// registered (unmounting them too flattened their folders, GitHub #11).
@@ -5811,25 +5805,68 @@ func (a *App) clearSyncData(d config.Dirs, accountID string) {
 // a background account losing its sign-in only ever stopped itself. Before
 // GitHub #20 this stopped every account and the app read as signed out until
 // the one account signed in again.
-func (a *App) onAuthLost() {
-	application.InvokeAsync(func() {
-		lost, _ := defaultAccount()
-		a.disconnectAllOnDemand()
-		a.stopEngine()
-		if lost.ID != "" {
-			a.markAuthLost(lost.ID)
-			if next, ok := a.fallbackAccount(); ok {
-				a.carryOnWith(lost, next)
-				return
-			}
-		}
-		a.authLost.Store(true) // before the status event: the flyout re-checks NeedsLogin on it
+//
+// eng is the engine that was turned down, nil when one couldn't start for it.
+// Called on that engine's own goroutine or with engineMu held, so the work is
+// done on another: it waits for whatever is being restarted or switched, then
+// looks again. Stopping things in the middle of another account's switch left
+// two engines on one account.
+func (a *App) onAuthLost(eng *agent.Engine) { go a.shownTurnedDown(eng) }
+
+func (a *App) shownTurnedDown(eng *agent.Engine) {
+	lost, next, ok := a.replaceShown(eng)
+	if !ok {
+		return
+	}
+	if next.ID != "" {
+		slog.Warn("shown account can't sign in; showing another", "account", lost.LoginName, "now", next.LoginName)
+		notify.RaiseActionable("Sign in required", lost.Address()+" needs signing in again. Your other accounts carry on syncing.",
+			signInArgs(lost.ID), []notify.ToastButton{{Label: "Sign in", Args: signInArgs(lost.ID)}})
+		a.emit("account")
+	} else {
 		a.setStatus("Sign in again")
-		a.rebuildTrayMenu()
 		notify.RaiseActionable("Sign in required", brand.Current.Name+" couldn't authenticate — please sign in again.", "action=login",
 			[]notify.ToastButton{{Label: "Sign in", Args: "action=login"}})
-		a.showLoginFor(lost.ID)
-	})
+	}
+	a.rebuildTrayMenu()
+	application.InvokeAsync(func() { a.showLoginFor(lost.ID) })
+}
+
+// replaceShown stops everything because the shown account was turned down, and
+// starts again with another account shown if one can still sign in (next, else
+// zero: nothing runs until a sign-in). ok is false when eng isn't the shown
+// engine any more: the one running now finds out for itself.
+func (a *App) replaceShown(eng *agent.Engine) (lost, next account.Account, ok bool) {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if a.eng != eng || a.closing.Load() {
+		return lost, next, false
+	}
+	if eng != nil {
+		lost = eng.Account
+	} else {
+		lost, _ = defaultAccount()
+	}
+	a.disconnectAllOnDemand()
+	a.stopEngine()
+	if lost.ID != "" {
+		a.markAuthLost(lost.ID)
+		if fallback, found := a.fallbackAccount(); found {
+			d, err := config.Resolve()
+			if err == nil {
+				err = account.Update(d.AccountsFile(), func(s *account.Store) error { return s.SetDefault(fallback.ID) })
+			}
+			if err == nil {
+				a.setShowOnSignIn(lost.ID)
+				a.steps().start()
+				return lost, fallback, true
+			}
+			// Starting now would bind to the account that just failed again.
+			slog.Warn("could not show another account", "err", err)
+		}
+	}
+	a.authLost.Store(true) // before the status event: the flyout re-checks NeedsLogin on it
+	return lost, next, true
 }
 
 // stopEngine cancels the running engines — primary and secondaries — and
@@ -5837,6 +5874,12 @@ func (a *App) onAuthLost() {
 // inherit them.
 func (a *App) stopEngine() {
 	a.stopSecondaries()
+	a.stopShown()
+}
+
+// stopShown cancels the shown account's engine only; the background ones carry
+// on.
+func (a *App) stopShown() {
 	if a.engCancel != nil {
 		a.engCancel()
 		a.engCancel = nil
@@ -5844,6 +5887,7 @@ func (a *App) stopEngine() {
 	a.eng = nil
 	a.etags = nil
 	a.fileids = nil
+	a.mountroots = nil
 }
 
 // showLogin opens (or focuses) the sign-in window.
@@ -5994,7 +6038,7 @@ func (a *App) setupClosed() {
 	// Closed while asking whether to keep a folder's files: that folder was
 	// never chosen.
 	a.restoreSetupFolder(eng)
-	if a.GetSyncMode() != "ondemand" || eng.StoredBaseDir() != "" {
+	if mode, err := a.modeOf(eng.Account.ID); err != nil || mode != config.ModeOnDemand || eng.StoredBaseDir() != "" {
 		a.emit("setup:done")
 		go func() {
 			a.syncSidebar()
@@ -6004,7 +6048,11 @@ func (a *App) setupClosed() {
 	}
 	slog.Info("setup closed without choosing a folder; using the default", "account", eng.Account.LoginName)
 	go func() {
-		a.mountAccountOnDemand()
+		a.engineMu.Lock()
+		if a.isShown(eng) {
+			a.mountAccountOnDemand()
+		}
+		a.engineMu.Unlock()
 		a.syncSidebar()
 		a.emit("setup:done")
 		a.returnAfterSetup(eng.Account.ID)
@@ -6086,6 +6134,13 @@ func (a *App) completeSetup(localDir, mode string) string {
 	if msg := a.folderClashFor(localDir); msg != "" {
 		return msg
 	}
+	// Before anything is recorded: the switch below would refuse too.
+	if msg := a.switchUnderWay(""); msg != "" {
+		return msg
+	}
+	// Everything here is about the account being set up and no other: the
+	// file availability chosen is its own.
+	id := a.eng.Account.ID
 	mode, first := parseSetupMode(mode)
 	switch mode {
 	case "everything":
@@ -6106,7 +6161,7 @@ func (a *App) completeSetup(localDir, mode string) string {
 		// from the account, so it is recorded now, and put back if setup ends
 		// without the switch.
 		prev := setupFolder{baseDir: a.eng.StoredBaseDir(), root: a.eng.OnDemandRoot()}
-		if err := a.eng.SetBaseDir(localDir); err != nil {
+		if err := a.eng.ChooseFolder(localDir); err != nil {
 			return err.Error()
 		}
 		a.holdSetupFolder(a.eng.Account.ID, prev)
@@ -6115,7 +6170,7 @@ func (a *App) completeSetup(localDir, mode string) string {
 		// summary JSON goes back to the setup UI, which shows the same confirm
 		// dialog and then calls SetSyncMode("ondemand-adopt"). JSON is
 		// distinguishable from this method's plain error strings by its shape.
-		raw := a.scanAdopt()
+		raw := a.scanAdopt(id)
 		var sum adoptSummary
 		if json.Unmarshal([]byte(raw), &sum) == nil {
 			if sum.Error != "" && !folderEmpty(localDir) {
@@ -6126,8 +6181,8 @@ func (a *App) completeSetup(localDir, mode string) string {
 				return raw // the folder stays provisional until this is answered
 			}
 		}
-		a.pendingAdopt = nil
-		a.takeSetupFolder(a.eng.Account.ID) // switching now: the folder is chosen
+		a.takePendingAdopt(id)
+		a.takeSetupFolder(id) // switching now: the folder is chosen
 		return a.SetSyncMode("ondemand")
 	default:
 		return "unknown setup mode"
@@ -6201,26 +6256,15 @@ func (a *App) GetBaseDir(acct string) string {
 }
 
 // baseDirOf is eng's account folder (nil eng = signed out, so a suggestion).
+// Per account: a single global one handed a new account the first account's
+// folder (GitHub #11).
 func (a *App) baseDirOf(eng *agent.Engine) string {
-	// When the whole account is synced (a pair with an empty remoteRoot), that
-	// pair's local directory IS the account root — prefer it over the stored
-	// baseDir, which can go stale if the pair is created or re-pointed without
-	// updating it (it would otherwise send "Open sync folder", the Explorer
-	// sidebar entry and reveal-in-folder to the wrong place).
 	if eng != nil {
-		if pairs, err := eng.Pairs(); err == nil {
-			for _, p := range pairs {
-				if strings.Trim(p.RemoteRoot, "/") == "" {
-					return p.LocalDir
-				}
+		if d, err := config.Resolve(); err == nil {
+			mode, _ := a.modeOf(eng.Account.ID)
+			if dir := accountDir(d, eng.Account.ID, mode); dir != "" {
+				return dir
 			}
-		}
-	}
-	// The account's own folder. Per account: a single global one handed a new
-	// account the first account's folder (GitHub #11).
-	if eng != nil {
-		if dir := eng.StoredBaseDir(); dir != "" {
-			return dir
 		}
 	}
 	// None chosen yet: a default no other account uses.
@@ -6243,7 +6287,16 @@ func (a *App) SetBaseDir(acct, dir string) {
 		}
 		return
 	}
-	_ = eng.SetBaseDir(dir)
+	if why := a.liveHold(eng.Account.ID); why != "" {
+		slog.Warn("refused a new account folder: the old one still holds virtual files", "account", acct, "dir", dir)
+		if a.app != nil {
+			a.app.Dialog.Warning().SetTitle("The folder can't be changed yet").SetMessage(why).Show()
+		}
+		return
+	}
+	if err := eng.ChooseFolder(dir); err != nil {
+		slog.Warn("could not change the account folder", "dir", dir, "err", err)
+	}
 	a.regateAll()
 }
 
@@ -6422,6 +6475,11 @@ func (a *App) addSyncPair(eng *agent.Engine, localDir, remotePath string, first 
 	if msg := a.folderClashForAccount(eng.Account.ID, localDir); msg != "" {
 		return msg
 	}
+	if mode, err := a.modeOf(eng.Account.ID); err != nil {
+		return msgUnreadable
+	} else if mode != config.ModeLive {
+		return "This account uses virtual files, so all of it is in its folder already."
+	}
 	if err := eng.AddSyncPairFirst(localDir, remotePath, first); err != nil {
 		return err.Error()
 	}
@@ -6539,7 +6597,7 @@ func (a *App) RemoveSyncFolder(acct, remotePath string, deleteLocal bool) {
 	if err := eng.ForgetSyncFolder(remotePath, deleteLocal); err != nil {
 		slog.Warn("could not remove the sync folder", "remote", remotePath, "err", err)
 	} else if localDir != "" {
-		eng.DisableStatusIcons(localDir)
+		a.dropStatusRoot(eng, localDir)
 	}
 	a.regateAll() // another account's folder held back by this one may sync now
 	a.rebuildTrayMenu()

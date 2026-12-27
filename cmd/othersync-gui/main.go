@@ -286,7 +286,7 @@ func main() {
 	// only stores the menu; start() rebuilds it once the engine is running.
 	tray.SetMenu(svc.buildTrayMenu())
 	if signedIn {
-		go svc.start(ctx)
+		go svc.startLocked(ctx)
 	}
 	// One update check for the life of the process, signed in or not. It used
 	// to start with the engine, so an app waiting for a sign-in never heard
@@ -298,6 +298,7 @@ func main() {
 	// session). A log that stops without this line died another way: see
 	// crash.log, or it was killed.
 	slog.Info("exiting", "err", err)
+	svc.closing.Store(true)
 	// Give back file locks first: nothing on the server would ever expire them.
 	svc.releaseLocksOnExit(5 * time.Second)
 	// Disconnect WITHOUT unregistering: unregistering makes Windows strip the

@@ -100,9 +100,10 @@ func otherAccountFolders(d config.Dirs, st account.Store, exclude string) []acco
 }
 
 // activeAccountFolders lists the folders accounts other than exclude are
-// SYNCING in the given mode: their live pairs in live mode; in on-demand mode
-// the root each mounts, in onDemandRootOrder.
-func activeAccountFolders(d config.Dirs, st account.Store, exclude, mode string) []accountFolder {
+// SYNCING, each under its own mode (modeOf): its live pairs in live mode; in
+// on-demand mode the root it mounts, in onDemandRootOrder. An account whose mode
+// can't be read counts with both.
+func activeAccountFolders(d config.Dirs, st account.Store, exclude string, modeOf func(id string) (string, error)) []accountFolder {
 	var l folderList
 	for _, acc := range st.Accounts {
 		if acc.ID == exclude {
@@ -111,11 +112,14 @@ func activeAccountFolders(d config.Dirs, st account.Store, exclude, mode string)
 		ad := d.WithAccount(acc.ID)
 		label := accountLabel(acc)
 		pairs, _ := ad.LoadPairs()
-		if mode != "ondemand" {
+		mode, err := modeOf(acc.ID)
+		if err != nil || mode != config.ModeOnDemand {
 			for _, p := range pairs {
 				l.add(label, p.LocalDir)
 			}
-			continue
+			if err == nil {
+				continue
+			}
 		}
 		as, _ := ad.LoadAccountState()
 		pair := ""
@@ -133,14 +137,22 @@ func activeAccountFolders(d config.Dirs, st account.Store, exclude, mode string)
 // folderClash returns a message if dir is, sits inside, or contains a folder
 // in others; "" if it is free.
 func folderClash(dir string, others []accountFolder) string {
-	dir = filepath.Clean(dir)
-	for _, o := range others {
-		if pathWithin(dir, o.Dir) || pathWithin(o.Dir, dir) {
-			return fmt.Sprintf("%s is already used by your %s account (%s). "+
-				"Each account needs its own folder, so choose one outside it.", dir, o.Account, o.Dir)
-		}
+	if o, found := overlapping(dir, others); found {
+		return fmt.Sprintf("%s is already used by your %s account (%s). "+
+			"Each account needs its own folder, so choose one outside it.", filepath.Clean(dir), o.Account, o.Dir)
 	}
 	return ""
+}
+
+// overlapping finds the first folder in others that dir is, sits inside or
+// contains.
+func overlapping(dir string, others []accountFolder) (accountFolder, bool) {
+	for _, o := range others {
+		if pathWithin(dir, o.Dir) || pathWithin(o.Dir, dir) {
+			return o, true
+		}
+	}
+	return accountFolder{}, false
 }
 
 // suggestAttempts bounds the numbered candidates suggestAccountFolder tries.
@@ -268,39 +280,53 @@ func (a *App) syncClashFor(accountID, dir string) string {
 	if !ok {
 		return ""
 	}
-	return folderClash(dir, activeAccountFolders(d, st, accountID, a.GetSyncMode()))
+	if msg := folderClash(dir, activeAccountFolders(d, st, accountID, a.modeOf)); msg != "" {
+		return msg
+	}
+	// The other account can't finish while this one syncs in its folder, and
+	// this one can't sync there until it has, so say whose turn it is. The same
+	// folder is named from the other side (giveUpRoot).
+	if o, found := overlapping(dir, a.leftVirtualRoots(d, st, accountID)); found {
+		return fmt.Sprintf("%s still holds virtual files of your %s account, which is changing to live files. "+
+			"Remove this folder here first, or choose another one, and keep its files. The other account can then finish.", o.Dir, o.Account)
+	}
+	return ""
+}
+
+// liveEngine is what prepareLivePairs needs of an engine.
+type liveEngine interface {
+	RestoreRememberedPairs() []config.SyncPair
+	Pairs() ([]config.SyncPair, error)
+	heldReasoner
 }
 
 // prepareLivePairs readies an account's live sync pairs before its engine
 // runs: pairs parked by an earlier on-demand spell come back, and a folder
 // another account is syncing is gated rather than synced (the #11 state, where
-// each account would upload the other's files). The gate is asked again
-// whenever watchers start, so a held folder resumes once the other account has
-// moved away. Returns the pairs to run.
-func (a *App) prepareLivePairs(eng *agent.Engine) []config.SyncPair {
-	id := eng.Account.ID
-	eng.SetPairGate(func(dir string) string { return a.syncClashFor(id, dir) })
+// each account would upload the other's files), as is one that still holds
+// virtual files. The gate is asked again whenever watchers start, so a held
+// folder resumes once the reason is gone. Returns every pair, held ones too:
+// the engine asks the gate itself once it is up, and a reason that went before
+// then would otherwise leave its folder unwatched until the next start.
+func (a *App) prepareLivePairs(eng liveEngine, ac account.Account) []config.SyncPair {
 	eng.RestoreRememberedPairs()
 	pairs, _ := eng.Pairs()
-	var run []config.SyncPair
 	for _, p := range pairs {
-		if why := eng.HeldReason(p.LocalDir); why != "" {
-			a.warnFolderClash(eng, p.LocalDir, why)
-			continue
+		if why := eng.HeldReason(p.LocalDir); why != "" && a.syncClashFor(ac.ID, p.LocalDir) != "" {
+			a.warnFolderClash(ac, p.LocalDir, why)
 		}
-		run = append(run, p)
 	}
-	return run
+	return pairs
 }
 
 // warnFolderClash reports a folder that is not synced or mounted because
 // another account uses it. It runs on every start while the clash lasts, so
 // the user is not left with a folder that has silently stopped.
-func (a *App) warnFolderClash(eng *agent.Engine, dir, why string) {
-	slog.Warn("not syncing a folder another account uses", "account", eng.Account.LoginName, "dir", dir, "why", why)
+func (a *App) warnFolderClash(ac account.Account, dir, why string) {
+	slog.Warn("not syncing a folder another account uses", "account", ac.LoginName, "dir", dir, "why", why)
 	a.toastAccount(fmt.Sprintf(
 		"Not syncing %s for %s: another account uses the same folder. Choose a different folder for one of them in Settings.",
-		dir, accountLabel(eng.Account)))
+		dir, accountLabel(ac)))
 }
 
 // warnNoFolder reports an account that could not be given a folder to mount
@@ -357,33 +383,94 @@ func (a *App) suggestedFolderFor(eng *agent.Engine) string {
 // heldReasoner is the part of the engine localDeleteBlocked needs.
 type heldReasoner interface{ HeldReason(localDir string) string }
 
-// localDeleteBlocked refuses deleting the local files of a held-back folder:
-// another account syncs the same folder, so the files are that account's too,
-// and it would push the deletions to its server once it resumes. Removing or
-// deselecting the folder while keeping the files is always allowed.
+// localDeleteBlocked refuses deleting the local files of a held-back folder.
+// Mostly another account syncs the same folder, so the files are that account's
+// too, and it would push the deletions to its server once it resumes. Removing
+// or deselecting the folder while keeping the files is always allowed.
 func localDeleteBlocked(eng heldReasoner, localDir string, deleteLocal bool) string {
-	if !deleteLocal || eng.HeldReason(localDir) == "" {
+	if !deleteLocal {
 		return ""
 	}
-	return "Another account uses this folder too, so its files can't be deleted from here. " +
-		"Remove it and keep the files, or deal with it from the other account."
+	why := eng.HeldReason(localDir)
+	if why == "" {
+		return ""
+	}
+	return "This folder isn't syncing, so its files can't be deleted from here. " + why +
+		" You can still remove it and keep the files."
 }
 
 
 // regateAll asks every engine's gate again, so a folder freed by a change in
 // one account (removed, moved, re-pointed) starts syncing in another at once
-// rather than at its next start. Live mode only: in on-demand mode an
-// account's pairs must never get live watchers.
+// rather than at its next start. The gate itself keeps an account with virtual
+// files from ever getting live watchers (holdFolder).
 func (a *App) regateAll() {
-	if a.GetSyncMode() == "ondemand" {
-		return
-	}
 	if a.eng != nil {
 		_ = a.eng.ReloadPairs()
 	}
 	for _, se := range a.secs() {
 		_ = se.eng.ReloadPairs()
 	}
+	// The same for an account on virtual files. Not from here: some callers
+	// hold engineMu, others are answering the window.
+	for _, eng := range a.runningEngines() {
+		if a.waitsForFolder(eng.Account.ID) {
+			go a.mountFreed()
+			return
+		}
+	}
+}
+
+func (a *App) runningEngines() []*agent.Engine {
+	var out []*agent.Engine
+	if eng := a.eng; eng != nil {
+		out = append(out, eng)
+	}
+	for _, se := range a.secs() {
+		out = append(out, se.eng)
+	}
+	return out
+}
+
+// mountFreed mounts the folder of each account on virtual files that was held
+// back because another account used it, if none does now.
+func (a *App) mountFreed() {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if a.closing.Load() {
+		return
+	}
+	d, err := config.Resolve()
+	if err != nil {
+		return
+	}
+	mounted := false
+	for _, eng := range a.runningEngines() {
+		id := eng.Account.ID
+		if !a.waitsForFolder(id) || a.accountMounted(id) || a.heldAccount(id) != "" || a.jobOf(id) != nil {
+			continue
+		}
+		if mode, err := a.modeOf(id); err != nil || mode != config.ModeOnDemand {
+			continue
+		}
+		s, err := d.WithAccount(id).LoadAccountState()
+		if err != nil {
+			continue
+		}
+		root := onDemandRootOrder(wholeAccountPair(eng), s.OnDemandRoot, s.BaseDir)
+		if root == "" || a.syncClashFor(id, root) != "" {
+			continue // asked here, as mounting would show the notification again
+		}
+		slog.Info("the account's folder is free again; mounting it", "account", eng.Account.LoginName, "dir", root)
+		a.steps().mount(eng)
+		mounted = mounted || a.accountMounted(id)
+	}
+	if !mounted {
+		return
+	}
+	a.syncSidebar()
+	a.nudgeNow()
+	a.emit("account")
 }
 
 // abandonedRoots picks, from the roots mounted before a virtual-files restart,
@@ -414,12 +501,9 @@ func (a *App) mountedRoots() map[string]string {
 	return out
 }
 
-// unregisterAbandonedRoots unregisters the roots mounted before a restart
-// that nothing mounts or claims now (see abandonedRoots).
-func (a *App) unregisterAbandonedRoots(before map[string]string) {
-	if a.eng == nil {
-		return
-	}
+// unregisterAbandonedRoots unregisters the roots an account had mounted before
+// its restart that nothing mounts or claims now (see abandonedRoots).
+func (a *App) unregisterAbandonedRoots(id string, before map[string]string) {
 	d, st, ok := accountsAndDirs()
 	if !ok {
 		return
@@ -430,9 +514,9 @@ func (a *App) unregisterAbandonedRoots(before map[string]string) {
 	}
 	var dirs []string
 	for dir, owner := range before {
-		// Only the shown account's own roots: another account's registration
-		// is never this restart's to drop.
-		if owner == a.eng.Account.ID {
+		// Only its own roots: another account's registration is never this
+		// restart's to drop.
+		if owner == id {
 			dirs = append(dirs, dir)
 		}
 	}
@@ -456,9 +540,7 @@ func (a *App) unmountOnDemandFor(accountID string) {
 		if m.accountID != accountID {
 			continue
 		}
-		if m.convertCancel != nil {
-			m.convertCancel()
-		}
+		a.stopConvert(m)
 		if w := a.watcherOf(m); w != nil {
 			w.Close()
 		}
@@ -471,28 +553,6 @@ func (a *App) unmountOnDemandFor(accountID string) {
 		slog.Info("on-demand mount removed", "dir", dir, "account", accountID)
 	}
 	a.refreshOverlayRoots()
-}
-
-// shownAccountMounted reports whether the shown account has a virtual-files
-// root mounted, whichever folder it is.
-func (a *App) shownAccountMounted() bool {
-	if a.eng == nil {
-		return false
-	}
-	for _, m := range a.mounts() {
-		if m.accountID == a.eng.Account.ID {
-			return true
-		}
-	}
-	return false
-}
-
-// forgetOnDemandRoot drops an account's recorded virtual-files root (the
-// account left virtual files, so the folder is no longer one).
-func forgetOnDemandRoot(accountID string) {
-	if d, err := config.Resolve(); err == nil {
-		_ = d.WithAccount(accountID).UpdateAccountState(func(s *config.AccountState) { s.OnDemandRoot = "" })
-	}
 }
 
 // mayMountUnchosen reports whether an account with no folder recorded may be
@@ -550,6 +610,9 @@ func (a *App) holdSetupFolder(accountID string, prev setupFolder) {
 	if a.setupPrev == nil {
 		a.setupPrev = map[string]setupFolder{}
 	}
+	if _, held := a.setupPrev[accountID]; held {
+		return // a second try at a folder: the one to go back to is still the first
+	}
 	a.setupPrev[accountID] = prev
 }
 
@@ -599,17 +662,6 @@ func (a *App) takeSetupReturn(newID string) string {
 	return prev
 }
 
-// converting reports whether a virtual-files conversion is running in any
-// mounted folder; switching accounts would stop it part way.
-func (a *App) converting() bool {
-	for _, m := range a.mounts() {
-		if m.convertCancel != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // returnAfterSetup shows again the account that was main before newID was
 // added, now newID's setup has ended. Adding an account must not change which
 // one is main. Left alone while a conversion of the new folder is still
@@ -624,7 +676,7 @@ func (a *App) returnAfterSetup(newID string) {
 	} else if _, found := st.Find(prev); !found {
 		return // signed out meanwhile: the new account stays shown
 	}
-	if a.converting() {
+	if a.converting(newID) {
 		slog.Info("left the new account shown: its folder is still being converted", "account", newID)
 		return
 	}

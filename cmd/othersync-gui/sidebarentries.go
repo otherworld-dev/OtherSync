@@ -18,8 +18,8 @@ import (
 // derived from their ID (shellns.EntryGUID). An account whose setup is still
 // open gets none until setup has chosen its folder.
 //
-// On-demand mode is different: each mounted root gets its node from Windows,
-// and these entries are all removed (see syncSidebar).
+// An account with virtual files is different: its mounted root gets its node from
+// Windows, so it has none of these (see applySidebar).
 
 // sidebarMu serialises working out and applying the entries, which start-up,
 // setup and Settings can all ask for at once.
@@ -73,16 +73,17 @@ func planSidebarEntries(want []sidebarWant, have map[string]config.SidebarEntry)
 }
 
 // wantedSidebarEntries lists an entry for every account with a folder of its
-// own, other than one still in setup or one the user hid.
-func (a *App) wantedSidebarEntries() []sidebarWant {
+// own, other than one still in setup, one the user hid, or one whose folder is
+// a cloud sync root (cloud): Windows supplies that one's.
+func (a *App) wantedSidebarEntries(cloud map[string]bool) []sidebarWant {
 	d, st, ok := accountsAndDirs()
 	if !ok {
 		return nil
 	}
 	var out []sidebarWant
 	for _, acc := range st.Accounts {
-		if a.setupPending(acc.ID) || acc.HideSidebar {
-			continue // its folder isn't chosen yet, or the user hid it
+		if cloud[acc.ID] || a.setupPending(acc.ID) || acc.HideSidebar {
+			continue // it has Windows' own, its folder isn't chosen yet, or the user hid it
 		}
 		target := baseDirFromDisk(d, acc.ID)
 		if target == "" {
@@ -91,6 +92,16 @@ func (a *App) wantedSidebarEntries() []sidebarWant {
 		out = append(out, sidebarWant{ID: acc.ID, GUID: sidebarGUIDFor(acc.ID, st), Target: target, Name: sidebarLabel(acc, st.Accounts)})
 	}
 	return out
+}
+
+// wantsNav reports whether one of the entries lives under the original node.
+func wantsNav(wants []sidebarWant) bool {
+	for _, w := range wants {
+		if w.GUID == shellns.NavGUID {
+			return true
+		}
+	}
+	return false
 }
 
 func loadSidebarEntries() map[string]config.SidebarEntry {
@@ -122,11 +133,20 @@ func updateSidebarEntries(fn func(map[string]config.SidebarEntry)) {
 // account with a folder has its own, and an account that has gone loses its.
 // Only what differs from the record is written (each write is a scheduled-task
 // run on a packaged build). Returns the first failure.
-func (a *App) applySidebarEntries() error {
+func (a *App) applySidebarEntries(cloud map[string]bool) error {
 	sidebarMu.Lock()
 	defer sidebarMu.Unlock()
-	write, remove, drop := planSidebarEntries(a.wantedSidebarEntries(), loadSidebarEntries())
+	wants := a.wantedSidebarEntries(cloud)
+	write, remove, drop := planSidebarEntries(wants, loadSidebarEntries())
 	var first error
+	if len(cloud) > 0 && !wantsNav(wants) {
+		// The original node's account has a cloud root now. Removed whether or
+		// not it is on record: see applySidebar for why the record isn't enough.
+		if err := shellns.Unregister(); err != nil {
+			slog.Warn("could not remove the original sidebar entry", "err", err)
+			first = err
+		}
+	}
 	for _, g := range remove {
 		if err := shellns.UnregisterEntry(g); err != nil {
 			slog.Warn("could not remove a sidebar entry", "clsid", g, "err", err)

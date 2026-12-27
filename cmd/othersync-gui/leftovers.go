@@ -264,9 +264,7 @@ func (a *App) rootReady(eng *agent.Engine, dir string) bool {
 			msg = fmt.Sprintf("%s isn't available (is its drive connected?). %s will reconnect it when it is back.",
 				dir, brand.Current.Name)
 		}
-		if eng == a.eng {
-			a.mountRefused = msg
-		}
+		a.refuseMount(eng.Account.ID, msg)
 		slog.Warn("virtual-files root is missing but still registered; waiting for it", "account", eng.Account.LoginName, "dir", dir)
 		a.toastAccount(msg)
 		return false

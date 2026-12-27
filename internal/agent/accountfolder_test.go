@@ -194,18 +194,55 @@ func TestOnDemandRootIsPerAccount(t *testing.T) {
 	}
 }
 
+// The root an account on live files hasn't given up yet is what keeps its
+// folders from syncing over virtual files. No way of recording the account's
+// folder may drop it.
+func TestNoFolderChangeDropsARootStillBeingGivenUp(t *testing.T) {
+	root, other := filepath.Join(t.TempDir(), "root"), filepath.Join(t.TempDir(), "other")
+	for name, change := range map[string]func(e *Engine) error{
+		"the folder is chosen anew": func(e *Engine) error { return e.ChooseFolder(other) },
+		"it is recorded in passing": func(e *Engine) error { return e.SetBaseDir(other) },
+		"a parked whole-account folder comes back": func(e *Engine) error {
+			if err := e.ParkPairs([]config.SyncPair{{LocalDir: other}}); err != nil {
+				return err
+			}
+			if got := e.RestoreRememberedPairs(); len(got) != 1 {
+				t.Errorf("%d pairs came back", len(got))
+			}
+			return nil
+		},
+	} {
+		e, _ := newHookEngine(t, "http://example.invalid")
+		if err := e.dirs.UpdateAccountState(func(s *config.AccountState) {
+			s.SyncMode, s.BaseDir, s.OnDemandRoot = config.ModeLive, root, root
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := change(e); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := e.OnDemandRoot(); got != root {
+			t.Errorf("%s: the root is now %q", name, got)
+		}
+		if got := e.StoredBaseDir(); got != other {
+			t.Errorf("%s: the folder is %q", name, got)
+		}
+	}
+}
+
 // Changing an account's folder makes the recorded virtual-files root stale:
 // the next mount must use the new folder, not the old root.
-func TestSetBaseDirClearsAStaleOnDemandRoot(t *testing.T) {
+func TestChooseFolderClearsAStaleOnDemandRoot(t *testing.T) {
 	e := &Engine{dirs: config.Dirs{Config: t.TempDir(), Data: t.TempDir()}.WithAccount("a")}
+	_ = e.dirs.SetAccountSyncMode(config.ModeOnDemand)
 	_ = e.SetOnDemandRoot(`C:\Old`)
-	if err := e.SetBaseDir(`C:\Old`); err != nil {
+	if err := e.ChooseFolder(`C:\Old`); err != nil {
 		t.Fatal(err)
 	}
 	if e.OnDemandRoot() != `C:\Old` {
 		t.Fatal("setting the same folder dropped the recorded root")
 	}
-	if err := e.SetBaseDir(`D:\New`); err != nil {
+	if err := e.ChooseFolder(`D:\New`); err != nil {
 		t.Fatal(err)
 	}
 	if e.OnDemandRoot() != "" {

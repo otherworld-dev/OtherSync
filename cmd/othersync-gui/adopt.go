@@ -34,10 +34,11 @@ import (
 	"github.com/otherworld-dev/othersync/internal/vfs"
 )
 
-// adoptPending is a scan result pinned to the folder it was computed for —
-// BaseDir can change between scan and confirm, and a plan must never be applied
-// to a different folder than the one it described.
+// adoptPending is a scan result pinned to the account and the folder it was
+// computed for: the folder can change between scan and confirm, and a plan must
+// never be applied to a different folder than the one it described.
 type adoptPending struct {
+	acct string
 	plan vfs.Plan
 	dir  string
 }
@@ -59,52 +60,54 @@ func adoptError(msg string) string {
 	return string(b)
 }
 
-// scanAdopt classifies the account folder against the server WITHOUT changing
+// scanAdopt classifies an account's folder against the server WITHOUT changing
 // anything, and returns the summary as JSON. Safe to call repeatedly; the plan
 // is held so a following "ondemand-adopt" acts on exactly what was shown.
-func (a *App) scanAdopt() string {
-	if a.eng == nil {
-		return adoptError("Not signed in.")
+func (a *App) scanAdopt(acct string) string {
+	eng, err := a.acctEngine(acct)
+	if err != nil {
+		return adoptError(err.Error())
 	}
 	if !cfapi.Supported() {
-		return adoptError("Virtual files aren't supported on this system.")
+		return adoptError(msgNotSupported)
 	}
-	dir := a.baseDirOf(a.eng)
+	dir := a.baseDirOf(eng)
 	if dir == "" {
 		return adoptError("No folder is configured yet.")
 	}
+	// Said before the scan rather than after minutes of it.
+	if d, st, ok := accountsAndDirs(); ok {
+		if msg := a.switchClash(d, st, acct, config.ModeOnDemand, dir, nil, false); msg != "" {
+			return adoptError(msg)
+		}
+	}
+	// The crawl can run for minutes on a big account, so it can be cancelled
+	// ("ondemand-cancel" from the scanning overlay) and counts the folders it
+	// has listed, which is the overlay's proof of life.
+	ctx, cancel := context.WithCancel(a.ctx)
+	defer cancel()
+	job, msg := a.beginJob(acct, jobScan, cancel, false)
+	if msg != "" {
+		return adoptError(msg)
+	}
+	defer a.endJob(job)
 	// A folder that doesn't exist yet has nothing to adopt: say so straight
 	// away (no server crawl), and the switch creates it. Scanning it failed with
 	// "cannot find the file" and blocked the switch, from both setup and
 	// Settings (Deck #985, found on a fresh Windows 10 PC).
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		a.pendingAdopt = nil
+		a.setPendingAdopt(nil)
 		b, _ := json.Marshal(adoptSummary{Dir: dir})
 		return string(b)
 	}
-	// The crawl can run for minutes on a big account, so it is cancellable
-	// (via "ondemand-cancel" from the scanning overlay) and publishes a live
-	// directory count through Diagnostics — the overlay's proof of life.
-	ctx, cancel := context.WithCancel(a.ctx)
-	a.adoptScanMu.Lock()
-	a.adoptScanCancel = cancel
-	a.adoptScanMu.Unlock()
-	a.adoptScanDirs.Store(0)
-	defer func() {
-		a.adoptScanMu.Lock()
-		a.adoptScanCancel = nil
-		a.adoptScanMu.Unlock()
-		a.adoptScanDirs.Store(0)
-		cancel()
-	}()
 	// The sync ignore rules apply to the adopt too: ignored trees are excluded
 	// from the crawl, the plan, and therefore the upload bucket.
-	skip := a.eng.GlobalIgnoreMatcher()
+	skip := eng.GlobalIgnoreMatcher()
 	// Only the server folders holding local files are listed (Deck #1003):
 	// the plan never looks at a server-only path, and those are populated
 	// lazily by the cloud filter when Windows first opens them. A set-up into
 	// an empty folder costs one listing instead of a whole-account crawl.
-	listing, err := a.eng.RemoteTree(ctx, dir, "", skip, func(n int) { a.adoptScanDirs.Store(int64(n)) })
+	listing, err := eng.RemoteTree(ctx, dir, "", skip, func(n int) { job.done.Store(int64(n)) })
 	remote := listing.Entries
 	if err != nil {
 		// Nothing has changed either way — cancelled or unreachable, the user
@@ -121,7 +124,7 @@ func (a *App) scanAdopt() string {
 	// the keys, and hand Scan the encoder so identities/upload targets carry
 	// the server-side names. Where BOTH forms exist server-side (debris from
 	// the pre-fix uploads), the escaped one wins: it's the name live sync uses.
-	esc := a.eng.Escaper()
+	esc := eng.Escaper()
 	if esc.Active() {
 		decoded := make(map[string]engine.RemoteState, len(remote))
 		for k, v := range remote {
@@ -148,7 +151,10 @@ func (a *App) scanAdopt() string {
 		// once mounted, rather than being guessed at here.
 		slog.Info("adopt scan: files left for reconcile (their server folder wasn't listed)", "count", plan.Deferred)
 	}
-	a.pendingAdopt = &adoptPending{plan: plan, dir: dir}
+	if ctx.Err() != nil {
+		return adoptError("Scan cancelled. Nothing has been changed.") // it lost the race with Cancel
+	}
+	a.setPendingAdopt(&adoptPending{acct: acct, plan: plan, dir: dir})
 	counts := plan.Counts()
 	b, _ := json.Marshal(adoptSummary{
 		Keep:        counts[vfs.ActionKeep],
@@ -161,27 +167,90 @@ func (a *App) scanAdopt() string {
 	return string(b)
 }
 
-// adoptAndSwitch switches the account to on-demand with the confirmed plan
-// staged for the mount sequence: mountOnDemandWith consumes preMountAdopt and
-// runs Apply between registering the sync root and starting its watcher.
-func (a *App) adoptAndSwitch() string {
-	if a.eng == nil {
-		return "Not signed in."
+// adoptAndSwitch switches an account to virtual files with the confirmed plan
+// staged for the mount: mountOnDemandWith takes it and runs Apply between
+// registering the sync root and starting its watcher. The plan must be the one
+// the user was shown, for this account and the folder it has now; without it
+// nothing happens, rather than a switch that quietly leaves the files out.
+func (a *App) adoptAndSwitch(acct string) string {
+	eng, err := a.acctEngine(acct)
+	if err != nil {
+		return err.Error()
 	}
-	pending := a.pendingAdopt
-	a.pendingAdopt = nil
+	job, msg := a.beginJob(acct, jobSwitch, nil, false)
+	if msg != "" {
+		return msg
+	}
+	defer a.endJob(job)
+	pending := a.takePendingAdopt(acct)
+	if pending == nil || !strings.EqualFold(pending.dir, a.baseDirOf(eng)) {
+		return msgScanAgain
+	}
 	// Keeping the files is agreed, so a folder setup recorded for this is now
 	// chosen for good.
-	a.takeSetupFolder(a.eng.Account.ID)
-	// This switch was scanned afresh, so an older resume record describes a
-	// folder state that no longer exists; the new plan records its own.
-	clearAdoptResume(a.eng.Account.ID)
-	if pending != nil && pending.dir == a.baseDirOf(a.eng) && len(pending.plan.Entries) > 0 {
-		a.preMountAdopt = pending
+	a.takeSetupFolder(acct)
+	if len(pending.plan.Entries) > 0 {
+		// On disk as well as staged, replacing any older record: if the account
+		// can't restart, or the app dies before the mount, the next mount of this
+		// folder finds it and keeps the promise made to the user.
+		saveAdoptResume(acct, pending.dir, "", pending.plan)
+		a.stageAdopt(pending)
+		defer a.stageAdopt(nil) // taken by the mount; dead if the mount failed
 	}
-	msg := a.SetSyncMode("ondemand")
-	a.preMountAdopt = nil // consumed by the mount; dead if the mount failed
+	msg = a.applyMode(acct, config.ModeOnDemand, false)
+	if mode, err := a.modeOf(acct); err == nil && mode != config.ModeOnDemand {
+		clearAdoptResume(acct) // refused: the files stay as they are
+	}
 	return msg
+}
+
+// cancelAdopt answers "no" to an account's switch to virtual files: a running
+// scan stops (server requests included) and a held plan is dropped.
+func (a *App) cancelAdopt(acct string) {
+	a.takePendingAdopt(acct)
+	a.cancelJob(acct, jobScan)
+	// Setup asked about a folder it had recorded provisionally; the answer is
+	// no, so the account goes back to the folder it had before.
+	if eng, err := a.acctEngine(acct); err == nil {
+		a.restoreSetupFolder(eng)
+	}
+}
+
+func (a *App) setPendingAdopt(p *adoptPending) {
+	a.switchMu.Lock()
+	defer a.switchMu.Unlock()
+	a.pendingAdopt = p
+}
+
+// takePendingAdopt hands back the held plan once, if it is this account's.
+func (a *App) takePendingAdopt(acct string) *adoptPending {
+	a.switchMu.Lock()
+	defer a.switchMu.Unlock()
+	p := a.pendingAdopt
+	if p == nil || p.acct != acct {
+		return nil
+	}
+	a.pendingAdopt = nil
+	return p
+}
+
+// stageAdopt leaves a confirmed plan for the mount that follows (nil = none).
+func (a *App) stageAdopt(p *adoptPending) {
+	a.switchMu.Lock()
+	defer a.switchMu.Unlock()
+	a.preMountAdopt = p
+}
+
+// takeStagedAdopt hands the staged plan to the mount it was made for, once.
+func (a *App) takeStagedAdopt(acct, dir string) *adoptPending {
+	a.switchMu.Lock()
+	defer a.switchMu.Unlock()
+	p := a.preMountAdopt
+	if p == nil || p.acct != acct || !strings.EqualFold(p.dir, dir) {
+		return nil
+	}
+	a.preMountAdopt = nil
+	return p
 }
 
 // adoptResume is what an interrupted conversion still owes, persisted so the
@@ -253,21 +322,16 @@ func clearAdoptResume(accountID string) {
 }
 
 // runAdoptConvert is the background conversion: Apply (all local mutations,
-// with live progress via the adoptConvert atomics the Diagnostics DTO reports),
+// with live progress on its job),
 // then — preserving the ordering constraint — the write-back watcher, then the
 // pending uploads. ctx is cancelled by unmount (mode switch away, shutdown):
 // conversion stops at the next file, converted files stay converted (they are
 // correct placeholders). Of the rest, reconcile heals the matching files and
 // uploads the local-only ones; the conflicts and dead stubs are persisted
 // (saveAdoptResume) and finished on the next mount, with resumed set.
-func (a *App) runAdoptConvert(ctx context.Context, m *odMount, plan vfs.Plan, dir, root string,
+func (a *App) runAdoptConvert(ctx context.Context, job *switchJob, m *odMount, plan vfs.Plan, dir, root string,
 	upload func(ctx context.Context, localPath, remotePath string) error, startWatcher func() *vfs.Watcher, resumed bool) {
-	a.adoptConvertTotal.Store(int64(len(plan.Entries)))
-	a.adoptConvertDone.Store(0)
-	defer func() {
-		a.adoptConvertTotal.Store(0)
-		a.adoptConvertDone.Store(0)
-	}()
+	defer a.endJob(job)
 	if !resumed {
 		saveAdoptResume(m.accountID, dir, root, plan)
 	}
@@ -275,7 +339,7 @@ func (a *App) runAdoptConvert(ctx context.Context, m *odMount, plan vfs.Plan, di
 		slog.Info(fmt.Sprintf("adopt: converted %d/%d (%.0f/s)", done, total, perSec))
 	})
 	res := plan.Apply(ctx, dir, root, func(done, total int) {
-		a.adoptConvertDone.Store(int64(done))
+		job.done.Store(int64(done))
 		breadcrumb(done, total)
 	})
 	slog.Info("adopt applied", "kept", res.Kept, "stubsReplaced", res.Replaced,
@@ -297,19 +361,26 @@ func (a *App) runAdoptConvert(ctx context.Context, m *odMount, plan vfs.Plan, di
 	}
 	a.setWatcher(m, w)
 	slog.Info("on-demand mount connected", "dir", dir, "remoteRoot", root)
+	// The folder is converted and in use from here on; the uploads that follow
+	// are ordinary syncing and keep nobody from switching.
+	a.endJob(job)
+	a.emit("account")
 	if w != nil {
 		w.Poke() // placeholder the replaced stubs and anything server-only
 	}
 	if len(res.Uploads) > 0 {
-		a.runAdoptUploads(upload, dir, root, res.Uploads, w)
+		a.runAdoptUploads(ctx, m.accountID, upload, dir, root, res.Uploads, w)
+	}
+	if ctx.Err() != nil {
+		return // switched away or stopped during the uploads: nothing here is news now
 	}
 	// The switch is only DONE here, long after the click — say so explicitly
 	// (a silent finish reads as "did it even work?"). A resume is not a switch
 	// the user just made, and its Kept count is always zero, so it stays quiet.
 	if !resumed && a.NotificationsEnabled() {
-		notify.Toast(brand.Current.Name, fmt.Sprintf(
+		notify.Toast(brand.Current.Name, forAccount(m.accountID, fmt.Sprintf(
 			"Virtual files ready — %s files kept in place. Click to restart File Explorer so the sync icons show.",
-			thousands(res.Kept)), "action=explorer-restart")
+			thousands(res.Kept))), "action=explorer-restart")
 	}
 	a.emit("activity")
 }
@@ -360,20 +431,30 @@ func thousands(n int) string {
 // the next reconcile reads the just-uploaded file as "server changed" and
 // re-downloads every one of them (seen live on the first VM test). It also
 // never reads a.eng, so a sign-out mid-adopt can't nil-pointer this goroutine.
-func (a *App) runAdoptUploads(upload func(ctx context.Context, localPath, remotePath string) error, dir, root string, uploads []vfs.UploadItem, w *vfs.Watcher) {
+//
+// ctx is the conversion's: it ends when the root is unmounted or turned back,
+// and the uploads with it. What isn't uploaded by then is a plain local file,
+// for whatever syncs the folder next. Nothing is said about it: after a "start
+// fresh" the files are gone, so "still safe on this PC" would be untrue.
+func (a *App) runAdoptUploads(ctx context.Context, acct string, upload func(ctx context.Context, localPath, remotePath string) error, dir, root string, uploads []vfs.UploadItem, w *vfs.Watcher) {
 	failed := vfs.UploadPending(dir, root, uploads, vfs.AdoptOps{
 		Upload: func(rel, remoteRel string) error {
 			// remoteRel is the server-side (escaped) name; rel names the local file.
 			remote := strings.Trim(root+"/"+remoteRel, "/")
-			return upload(a.ctx, filepath.Join(dir, filepath.FromSlash(rel)), remote)
+			return upload(ctx, filepath.Join(dir, filepath.FromSlash(rel)), remote)
 		},
-		Log: func(f string, args ...any) { slog.Info("vfs", "msg", fmt.Sprintf(f, args...)) },
+		Log:  func(f string, args ...any) { slog.Info("vfs", "msg", fmt.Sprintf(f, args...)) },
+		Stop: func() bool { return ctx.Err() != nil },
 	})
+	if ctx.Err() != nil {
+		slog.Info("adopt: uploads stopped with the mount", "account", acct)
+		return
+	}
 	if failed > 0 {
 		slog.Warn("adopt: uploads incomplete — files stay local as plain files; switching to virtual files again re-offers them", "failed", failed)
 		if a.NotificationsEnabled() {
 			notify.Toast(brand.Current.Name,
-				fmt.Sprintf("%d file(s) couldn't be uploaded while taking over your folder. They're still safe on this PC — switch to virtual files again later to retry.", failed), "")
+				forAccount(acct, fmt.Sprintf("%d file(s) couldn't be uploaded while taking over your folder. They're still safe on this PC — switch to virtual files again later to retry.", failed)), "")
 		}
 	}
 	if w != nil {

@@ -7,131 +7,63 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/agent"
 )
 
 // "Start from scratch" mode switches: the user chose NOT to keep the files in
-// the sync folder. Both directions share one safety contract, in this order:
+// the sync folder. Both directions share one safety contract, carried out by
+// applyMode in this order, for the one account:
 //
-//  1. wipe the affected pairs' baselines (Engine.ResetPairState) while the
+//  1. close the account's pair gate and wait for its sync passes to end;
+//  2. wipe the affected pairs' baselines (Engine.ResetPairState) while the
 //     engine is still up — an empty folder against a surviving baseline reads
 //     as "the user deleted everything" and those deletes would propagate to
 //     the server (that has happened: Deck #571);
-//  2. stop everything that watches the tree;
-//  3. delete the tree's contents;
-//  4. delegate to the ordinary switch, which now finds a clean slate.
+//  3. stop the account's engine and disconnect or unmount its root;
+//  4. delete the tree's contents;
+//  5. go on with the ordinary switch, which now finds a clean slate.
 //
 // A crash between any two steps lands in a safe state: wiped baseline + files
 // still present re-adopts by content, wiped baseline + empty folder
 // re-downloads. The dangerous combination (baseline present + folder empty)
 // can never occur.
 
-// freshOndemand switches live -> virtual files WITHOUT adopting: the local
-// copies are deleted and the mount starts empty, so everything appears as
-// online-only placeholders. Files that existed only locally are gone for good
-// — the UI warns with exact counts before calling this.
-func (a *App) freshOndemand() string {
-	if a.eng == nil {
-		return "Not signed in."
+// startFresh switches one account to mode WITHOUT keeping its local copies.
+// Towards virtual files everything becomes an online-only placeholder, and files
+// that existed only locally are gone for good: the UI warns with exact counts
+// before calling this. Towards live files the placeholder tree is deleted. Both
+// forget the folder setup, so the user picks folders again.
+func (a *App) startFresh(acct, mode string) string {
+	job, msg := a.beginJob(acct, jobSwitch, nil, false)
+	if msg != "" {
+		return msg
 	}
-	base := a.baseDirOf(a.eng)
-	if err := a.resetPairStatesUnder(base); err != nil {
-		return "Couldn't reset the sync state: " + err.Error()
-	}
-	a.pendingAdopt = nil // the scan's keep-my-files plan no longer applies
-	a.forgetAllPairs()   // start fresh = the folder SETUP goes too, not just the files
-	slog.Info("start fresh: stopping engine before clearing the folder")
-	a.stopEngine()
-	if err := deleteDirContents(base); err != nil {
-		return "Couldn't clear the folder: " + err.Error()
-	}
-	slog.Info("start fresh: folder cleared, switching to virtual files", "dir", base)
-	return a.SetSyncMode("ondemand")
+	defer a.endJob(job)
+	a.takePendingAdopt(acct) // the scan's keep-my-files plan no longer applies
+	clearAdoptResume(acct)
+	return a.applyMode(acct, mode, true)
 }
 
-// freshLive switches virtual -> live files WITHOUT converting: the placeholder
-// tree is deleted and every file re-downloads from the server.
-func (a *App) freshLive() string {
-	if a.eng == nil {
-		return "Not signed in."
-	}
-	base := a.baseDirOf(a.eng)
-	if err := a.resetPairStatesUnder(base); err != nil {
-		return "Couldn't reset the sync state: " + err.Error()
-	}
-	a.pendingRevert = nil     // the scan's convert-in-place plan no longer applies
-	a.forgetRememberedPairs() // start fresh = no automatic folder restore either
-	slog.Info("start fresh: unmounting before clearing the folder")
-	a.unmountAllOnDemand()
-	a.stopEngine()
-	// The mount is disconnected, not unregistered; unregister AFTER deleting so
-	// the OS unregister-sweep finds nothing to revert.
-	if err := deleteDirContents(base); err != nil {
-		return "Couldn't clear the folder: " + err.Error()
-	}
-	cfapi.UnregisterShellSyncRoot(base)
-	_ = cfapi.UnregisterSyncRoot(base)
-	slog.Info("start fresh: folder cleared, switching to live files", "dir", base)
-	return a.SetSyncMode("live")
-}
-
-// forgetAllPairs removes every configured sync pair — config, watcher, and
-// backup entry — WITHOUT remembering them for a later restore. "Start fresh"
-// means the folder setup is gone too: after the switch the user picks folders
-// again from a clean slate.
-func (a *App) forgetAllPairs() {
-	pairs, err := a.eng.Pairs()
+// resetPairStatesUnder wipes the baselines of every pair of eng's account —
+// current or remembered — whose local folder lives inside dir (the tree about
+// to be deleted). Pairs outside dir keep their files, so they keep their
+// baselines.
+func resetPairStatesUnder(eng *agent.Engine, dir string) error {
+	pairs, err := eng.Pairs()
 	if err != nil {
-		return
+		return err // a pair we can't see would keep the baseline of a deleted folder
 	}
-	for _, p := range pairs {
-		if err := a.eng.ForgetSyncFolder(p.RemoteRoot, false); err != nil {
-			slog.Warn("start fresh: could not forget pair", "remote", p.RemoteRoot, "err", err)
-			continue
-		}
-		slog.Info("start fresh: pair forgotten", "local", p.LocalDir, "remote", p.RemoteRoot)
-	}
-	a.forgetRememberedPairs()
-}
-
-// forgetRememberedPairs drops the switch-back restore list, so leaving
-// virtual files later does not resurrect the pre-fresh folder setup.
-func (a *App) forgetRememberedPairs() {
-	if a.eng == nil {
-		return
-	}
-	if dropped := a.eng.TakeRememberedPairs(); len(dropped) > 0 {
-		slog.Info("start fresh: remembered folder setup cleared", "pairs", len(dropped))
-	}
-}
-
-// resetPairStatesUnder wipes the baselines of every pair — current or
-// remembered — whose local folder lives inside dir (the tree about to be
-// deleted). Pairs outside dir keep their files, so they keep their baselines.
-func (a *App) resetPairStatesUnder(dir string) error {
 	seen := map[string]bool{}
-	var all []struct{ local, remote string }
-	if pairs, err := a.eng.Pairs(); err == nil {
-		for _, p := range pairs {
-			all = append(all, struct{ local, remote string }{p.LocalDir, p.RemoteRoot})
-		}
-	}
-	for _, p := range a.eng.RememberedPairs() {
-		all = append(all, struct{ local, remote string }{p.LocalDir, p.RemoteRoot})
-	}
-	for _, p := range all {
-		if !pathWithin(p.local, dir) {
-			continue
-		}
-		key := p.local + "\x00" + p.remote
-		if seen[key] {
+	for _, p := range append(pairs, eng.RememberedPairs()...) {
+		key := p.LocalDir + "\x00" + p.RemoteRoot
+		if !pathWithin(p.LocalDir, dir) || seen[key] {
 			continue
 		}
 		seen[key] = true
-		if err := a.eng.ResetPairState(p.local, p.remote); err != nil {
+		if err := eng.ResetPairState(p.LocalDir, p.RemoteRoot); err != nil {
 			return err
 		}
-		slog.Info("start fresh: pair state reset", "local", p.local, "remote", p.remote)
+		slog.Info("start fresh: pair state reset", "local", p.LocalDir, "remote", p.RemoteRoot)
 	}
 	return nil
 }
@@ -145,11 +77,10 @@ func pathWithin(p, dir string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-// deleteDirContents permanently removes everything inside dir, keeping dir
-// itself. It refuses obviously-wrong targets: this is the "start from scratch"
-// delete, and a misconfigured base dir must never be able to point it at a
-// drive root or the user's home.
-func deleteDirContents(dir string) error {
+// clearable refuses obviously-wrong targets for the "start from scratch"
+// delete: a misconfigured folder must never be able to point it at a drive root
+// or the user's home.
+func clearable(dir string) error {
 	dir = filepath.Clean(dir)
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("not an absolute path: %s", dir)
@@ -157,12 +88,22 @@ func deleteDirContents(dir string) error {
 	if vol := filepath.VolumeName(dir); dir == vol+string(filepath.Separator) || dir == vol {
 		return fmt.Errorf("refusing to clear a drive root: %s", dir)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		if rel, rerr := filepath.Rel(filepath.Clean(dir), filepath.Clean(home)); rerr == nil {
-			if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
-				return fmt.Errorf("refusing to clear a folder containing the user profile: %s", dir)
-			}
-		}
+	if home, err := os.UserHomeDir(); err == nil && pathWithin(home, dir) {
+		return fmt.Errorf("refusing to clear a folder containing the user profile: %s", dir)
+	}
+	return nil
+}
+
+// deleteDirContents permanently removes everything inside dir, keeping dir
+// itself (see clearable for what it refuses). A folder that isn't there has
+// nothing to remove.
+func deleteDirContents(dir string) error {
+	dir = filepath.Clean(dir)
+	if err := clearable(dir); err != nil {
+		return err
+	}
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

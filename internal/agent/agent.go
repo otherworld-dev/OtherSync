@@ -1734,13 +1734,24 @@ func (e *Engine) StoredBaseDir() string {
 	return s.BaseDir
 }
 
-// SetBaseDir persists this account's local base directory. A recorded
-// virtual-files root for a different folder is dropped with it: the account's
-// folder has changed, so the next mount must use the new one.
+// SetBaseDir persists this account's local base directory, and nothing else.
 func (e *Engine) SetBaseDir(dir string) error {
+	return e.dirs.UpdateAccountState(func(s *config.AccountState) { s.BaseDir = dir })
+}
+
+// ChooseFolder is SetBaseDir for a folder the user picks. A recorded
+// virtual-files root for a different folder is dropped with it, so the next
+// mount uses the new one. Not while the account is on live files: a root still
+// recorded then holds virtual files, and is what keeps its folders from syncing
+// until those are gone.
+func (e *Engine) ChooseFolder(dir string) error {
+	mode, err := e.dirs.AccountSyncMode()
+	if err != nil {
+		return err
+	}
 	return e.dirs.UpdateAccountState(func(s *config.AccountState) {
 		s.BaseDir = dir
-		if s.OnDemandRoot != "" && !strings.EqualFold(filepath.Clean(s.OnDemandRoot), filepath.Clean(dir)) {
+		if mode != config.ModeLive && s.OnDemandRoot != "" && !strings.EqualFold(filepath.Clean(s.OnDemandRoot), filepath.Clean(dir)) {
 			s.OnDemandRoot = ""
 		}
 	})
@@ -5888,6 +5899,16 @@ func (e *Engine) startWatcher(p Pair) {
 	e.nudges[key] = nudge
 	e.watchDone[key] = done
 	e.watchMu.Unlock()
+	// Asked again now that the watcher is listed. A gate that closed since the
+	// caller asked is either seen here, or closed late enough for whoever closed
+	// it to find this watcher and stop it.
+	if why := e.HeldReason(p.LocalDir); why != "" {
+		slog.Warn("sync folder held back", "dir", p.LocalDir, "why", why)
+		cancel()
+		e.forgetWatcher(key, done)
+		close(done)
+		return
+	}
 	// The folder syncs (again): if stopWatcher took it out of the lane, let
 	// its large transfers back in (see stopLanePair).
 	if l := e.currentLane(); l != nil {
@@ -6008,6 +6029,40 @@ func (e *Engine) stopWatcher(key string) {
 		cancel()
 	}
 	e.stopLanePair(key) // its large transfers too, before the folder goes
+}
+
+// StopFolders stops every folder's watcher and waits for the passes already
+// under way to finish. It reports false if one was still going when the
+// timeout ran out. Watchers start again with the next ReloadPairs unless the
+// pair gate holds them, so a caller about to change what the folders are (the
+// switch to virtual files, clearing a folder) closes the gate first: a pass
+// still running then would read the change as the user's own deletions.
+func (e *Engine) StopFolders(timeout time.Duration) bool {
+	e.watchMu.Lock()
+	keys := make([]string, 0, len(e.watchers))
+	for k := range e.watchers {
+		keys = append(keys, k)
+	}
+	e.watchAgain = nil // nor may one waiting for its turn start
+	// Including watchers stopped a moment ago whose pass hasn't ended yet.
+	dones := make([]chan struct{}, 0, len(e.watchDone))
+	for _, d := range e.watchDone {
+		dones = append(dones, d)
+	}
+	e.watchMu.Unlock()
+	for _, k := range keys {
+		e.stopWatcher(k)
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for _, d := range dones {
+		select {
+		case <-d:
+		case <-deadline.C:
+			return false
+		}
+	}
+	return true
 }
 
 // stopWatcherSync cancels a pair's watcher AND waits for its goroutine — hence
