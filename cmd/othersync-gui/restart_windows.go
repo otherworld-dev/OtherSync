@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"unsafe"
 
 	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/psquote"
+	"github.com/otherworld-dev/othersync/internal/shellns"
 
 	"golang.org/x/sys/windows"
 )
@@ -92,6 +95,9 @@ func canApplyUpdate() bool { return !isStoreBuild() && packageFamilyName() != ""
 // forever and the update never happens. The XML disables both battery
 // conditions.
 func applyUpdate(msixURL string) error {
+	if err := checkUpdateURL(msixURL); err != nil {
+		return err
+	}
 	pfn := packageFamilyName()
 	if pfn == "" {
 		return errors.New("not a packaged install")
@@ -122,10 +128,35 @@ func applyUpdate(msixURL string) error {
 		procName = strings.TrimSuffix(base, filepath.Ext(base))
 	}
 	script := updaterScript(msixURL, pfn, logf, taskName, taskXML, pkgName, brand.Current.AppID, exeRegex, procName, vbs)
-	if err := os.WriteFile(ps1, []byte(script), 0o644); err != nil {
+	if err := os.WriteFile(ps1, shellns.ScriptBytes(script), 0o644); err != nil {
 		return err
 	}
 	return scheduleUpdater(ps1, vbs, taskXML, taskName)
+}
+
+// checkUpdateURL refuses a download address the updater script can't safely
+// carry. It comes from the update feed and ends up inside PowerShell, which
+// would run a $(...) in it, before the package's signature is ever checked. So
+// only https, and only the plain characters a real release address has.
+func checkUpdateURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return errors.New("the update's download address isn't a usable https address")
+	}
+	for _, r := range raw {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-._~:/?#[]@&+,;=%", r):
+		default:
+			return fmt.Errorf("the update's download address has a character that isn't allowed: %q", r)
+		}
+	}
+	return nil
+}
+
+// psInner escapes s for the inside of a single-quoted PowerShell string.
+func psInner(s string) string {
+	q := psquote.Quote(s)
+	return q[1 : len(q)-1]
 }
 
 // updaterScript is the PowerShell the self-update task runs, outside the MSIX
@@ -136,6 +167,8 @@ func applyUpdate(msixURL string) error {
 // %[6]s package name, %[7]s AUMID app id, %[8]s exe-name regex,
 // %[9]s exe base name without extension (for Get-Process), %[10]s vbs.
 func updaterScript(msixURL, pfn, logf, taskName, taskXML, pkgName, appID, exeRegex, procName, vbs string) string {
+	// These sit in the user's home folder, whose name can hold an apostrophe.
+	logf, taskXML, vbs = psInner(logf), psInner(taskXML), psInner(vbs)
 	return fmt.Sprintf(
 		"\"$(Get-Date -Format s) helper started: %[1]s\" | Out-File -FilePath '%[3]s' -Append\r\n"+
 			// Close the app OURSELVES before installing. Add-AppxPackage's
@@ -290,9 +323,7 @@ func scheduleUpdater(ps1, vbs, taskXML, taskName string) error {
 	// conhost window created BEFORE -WindowStyle Hidden is processed, flashing
 	// a black box at the user mid-update. wscript.exe is a windowless host, and
 	// Run's window style 0 creates the console hidden from the start.
-	launcher := "CreateObject(\"WScript.Shell\").Run \"powershell -NoProfile -ExecutionPolicy Bypass -File \"\"" +
-		ps1 + "\"\"\", 0, False\r\n"
-	if err := os.WriteFile(vbs, []byte(launcher), 0o644); err != nil {
+	if err := os.WriteFile(vbs, shellns.LauncherBytes(ps1), 0o644); err != nil {
 		return err
 	}
 	// The task definition. schtasks' bare /create defaults to "start only on AC

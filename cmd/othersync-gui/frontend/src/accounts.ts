@@ -40,6 +40,11 @@ function fallback(accounts: AccountEntry[]): Selection {
 
 export function initialSelection(accounts: AccountEntry[], tab: string): Selection {
   if (appPages.includes(tab)) return { kind: "app", page: tab as AppPage };
+  // "account:<id>": one account's page, e.g. for a folder paused for review.
+  if (tab.startsWith("account:")) {
+    const id = tab.slice("account:".length);
+    if (accounts.some((a) => a.id === id)) return { kind: "account", id };
+  }
   return fallback(accounts);
 }
 

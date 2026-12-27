@@ -1,10 +1,8 @@
-# ProGuard/R8 rules for :app.
+# ProGuard/R8 rules for :app. Release builds are minified; debug builds are not.
 #
-# Minification is currently DISABLED (see app/build.gradle.kts) because the
-# gomobile JNI boundary is reflection-heavy and mis-shrinking it fails at
-# runtime rather than at build time. These rules are kept here so that turning
-# `isMinifyEnabled = true` on later is a one-line change rather than a debugging
-# session.
+# Everything here is reached by name at run time, where R8 can't see it. A
+# missing rule doesn't fail the build, it crashes the release app, so test
+# changes with a release build.
 #
 # Why each rule exists:
 #  * `go.**` and `dev.otherworld.mobile.**` are looked up by name from native
@@ -14,6 +12,10 @@
 #    would happily strip the methods.
 #  * kotlinx.serialization generates synthetic `Companion.serializer()` members
 #    that are also only reached reflectively.
+#  * WorkManager stores each queued job with its worker's class name and creates
+#    the worker from it, possibly after an update. So the names must stay the
+#    same from one release to the next, including the old dev.otherworld.nimbo
+#    ones in LegacyWorkers.kt, which no other code mentions.
 
 # --- gomobile runtime + generated bindings ---------------------------------
 -keep class go.** { *; }
@@ -35,3 +37,9 @@
 -keepclasseswithmembers class dev.otherworld.othersync.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# --- workers WorkManager creates by their stored class name -----------------
+-keep class dev.otherworld.othersync.service.SyncWorker { <init>(...); }
+-keep class dev.otherworld.othersync.service.BootStartWorker { <init>(...); }
+-keep class dev.otherworld.nimbo.service.SyncWorker { <init>(...); }
+-keep class dev.otherworld.nimbo.service.BootStartWorker { <init>(...); }

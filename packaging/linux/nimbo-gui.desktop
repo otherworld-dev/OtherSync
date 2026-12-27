@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OtherSync
+GenericName=File Synchronizer
+Comment=Sync files with your Nextcloud
+Exec=nimbo-gui
+Icon=othersync
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=nextcloud;sync;cloud;files;
+StartupWMClass=nimbo-gui

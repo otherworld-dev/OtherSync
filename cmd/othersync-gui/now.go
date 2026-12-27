@@ -99,6 +99,12 @@ type nowInput struct {
 	SignIn   []string
 	SignInID string
 
+	// Frozen counts the folders the damage guard paused for review, over every
+	// account, and FrozenID is the account to open for them: the shown one if
+	// it has any, else the first that does (Deck #1224).
+	Frozen   int
+	FrozenID string
+
 	// revealIn is how long until something kept off the line by the quiet
 	// period would show (0 = nothing waiting), so NowStatus can look again
 	// then rather than wait for an unrelated nudge.
@@ -123,7 +129,23 @@ func composeNow(in nowInput, brandName string) NowStatusDTO {
 	// Needs you: every account counts (as the tray warning always has). An
 	// account to sign in again comes first: nothing of it syncs until then.
 	at := in.Attention
-	if n := at.Conflicts + at.Blocked + at.Detached; n > 0 || len(in.SignIn) > 0 {
+	n := at.Conflicts + at.Blocked + at.Detached
+	// A folder paused for review comes next: it syncs nothing until someone has
+	// looked, and the explanation and the Resume button are on that account's
+	// Settings page. As a plain problem line the click opened Status → Activity,
+	// which says nothing about it (Deck #1224).
+	if in.Frozen > 0 && len(in.SignIn) == 0 {
+		out.State = "attention"
+		out.Main = "Sync paused — needs review"
+		parts := []string{plural(in.Frozen, "folder", "folders")}
+		if n > 0 {
+			parts = append(parts, plural(n, "other item needs you", "other items need you"))
+		}
+		out.Sub = strings.Join(parts, ", ")
+		out.Tab = reviewTab + in.FrozenID
+		return out
+	}
+	if n > 0 || len(in.SignIn) > 0 {
 		out.State = "attention"
 		out.Main = plural(n, "item needs you", "items need you")
 		var parts []string
@@ -832,6 +854,13 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 		}
 	}
 
+	// Live folders only. A virtual-files account runs no folder passes, and its
+	// Settings page has no Resume button, so a pause left from before the switch
+	// would sit on the line with no way to clear it.
+	if a.GetSyncMode() != "ondemand" {
+		in.Frozen, in.FrozenID = countFrozen(engines, func(ne *nowEngine) int { return len(ne.eng.FrozenViews()) })
+	}
+
 	ps := shown.PauseState()
 	in.Paused, in.PauseUntil = ps.Paused, ps.Until
 	in.Offline, in.Problem, in.Working, in.Holding = accountState(engines[0].status, engines[0].down)
@@ -868,9 +897,27 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 	return in
 }
 
+// countFrozen adds up the folders paused for review and names the first account
+// that has any. engines starts with the shown account, so that one wins.
+func countFrozen(engines []*nowEngine, frozen func(*nowEngine) int) (total int, first string) {
+	for _, ne := range engines {
+		n := frozen(ne)
+		if n > 0 && first == "" {
+			first = ne.id
+		}
+		total += n
+	}
+	return total, first
+}
+
 // signInTab is the line's Tab for an account to sign in again: OpenStatusTab
 // opens that account's sign-in window instead of a Status tab.
 const signInTab = "signin:"
+
+// reviewTab is the line's Tab for a folder the damage guard paused:
+// OpenStatusTab opens that account's Settings page, where the folder says why
+// and has its Resume button.
+const reviewTab = "review:"
 
 // signedOutOthers lists, in the accounts file's order, the logins of the
 // accounts other than shown that need signing in again, and the first one's ID.

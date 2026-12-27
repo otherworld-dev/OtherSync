@@ -2077,16 +2077,25 @@ func TestWatcherEndToEnd(t *testing.T) {
 	// Create: a brand-new (dirty) file must be uploaded and marked in-sync.
 	p := filepath.Join(root, "a.txt")
 	f.markDirty(p)
-	if err := os.WriteFile(p, []byte("hello"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-rec.uploaded:
-		if got != "a.txt" {
-			t.Fatalf("uploaded %q, want a.txt", got)
+	// Written again until it is noticed: New returns before the watch loop's
+	// first read, and a file made in between is the first reconcile's to find,
+	// which this test turns off.
+	deadline := time.Now().Add(20 * time.Second)
+	for done := false; !done; {
+		if err := os.WriteFile(p, []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("create was not uploaded")
+		select {
+		case got := <-rec.uploaded:
+			if got != "a.txt" {
+				t.Fatalf("uploaded %q, want a.txt", got)
+			}
+			done = true
+		case <-time.After(3 * time.Second): // well past uploadDebounce
+			if time.Now().After(deadline) {
+				t.Fatal("create was not uploaded")
+			}
+		}
 	}
 
 	// Rename: must MOVE on the server, not delete+upload.

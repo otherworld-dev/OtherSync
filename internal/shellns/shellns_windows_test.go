@@ -114,7 +114,7 @@ func TestPsQuoteRoundTripsThroughPowerShell(t *testing.T) {
 		out := filepath.Join(dir, fmt.Sprintf("out%d.txt", i))
 		ps1 := filepath.Join(dir, fmt.Sprintf("s%d.ps1", i))
 		script := fmt.Sprintf("[IO.File]::WriteAllText(%s, %s, (New-Object Text.UTF8Encoding($false)))\r\n", psQuote(out), psQuote(name))
-		if err := os.WriteFile(ps1, scriptBytes(script), 0o644); err != nil {
+		if err := os.WriteFile(ps1, ScriptBytes(script), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if b, err := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1).CombinedOutput(); err != nil {
@@ -302,5 +302,38 @@ func TestEntryGUID(t *testing.T) {
 	}
 	if s := unregisterScriptFor(a); !strings.Contains(s, clsidKey(a)) || strings.Contains(s, NavGUID) {
 		t.Errorf("unregister script must remove only its own entry")
+	}
+}
+
+// The whole chain from wscript down, in a folder named after a user whose name
+// isn't plain ASCII. The .vbs used to be UTF-8, which Windows Script Host reads
+// in the ANSI code page, so the script was never found: an in-app update closed
+// the app and nothing brought it back.
+func TestLauncherRunsFromANonASCIIUserFolder(t *testing.T) {
+	for _, exe := range []string{"wscript.exe", "powershell.exe"} {
+		if _, err := exec.LookPath(exe); err != nil {
+			t.Skip(exe + " not available")
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "José MUÑOZ O'Brien Łukasz")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, ps1, vbs := filepath.Join(dir, "out.txt"), filepath.Join(dir, "run.ps1"), filepath.Join(dir, "run.vbs")
+	script := fmt.Sprintf("[IO.File]::WriteAllText(%s, 'done')\r\nRemove-Item -LiteralPath $PSCommandPath -Force\r\n", psQuote(out))
+	if err := os.WriteFile(ps1, ScriptBytes(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vbs, LauncherBytes(ps1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := exec.Command("wscript.exe", "//B", "//Nologo", vbs).CombinedOutput(); err != nil {
+		t.Fatalf("wscript: %v: %s", err, b)
+	}
+	if err := waitGone(ps1, 60*time.Second); err != nil {
+		t.Fatalf("the script never ran: %v", err)
+	}
+	if b, err := os.ReadFile(out); err != nil || string(b) != "done" {
+		t.Errorf("out.txt = %q, %v", b, err)
 	}
 }

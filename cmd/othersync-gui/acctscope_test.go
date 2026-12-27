@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/otherworld-dev/othersync/internal/account"
@@ -210,7 +211,7 @@ func TestForgetAccountFilesKeepsOrClearsData(t *testing.T) {
 		}
 		var deleted []string
 		fakeDel := func(id string) error { deleted = append(deleted, id); return nil }
-		if err := forgetAccountFiles(d, "b", clearData, fakeDel, (&App{}).clearSyncData); err != nil {
+		if err := forgetAccountFiles(d, "b", "a", clearData, fakeDel, (&App{}).clearSyncData); err != nil {
 			t.Fatal(err)
 		}
 		st, err := account.LoadStore(d.AccountsFile())
@@ -311,5 +312,78 @@ func TestSignOutOtherRefusesShownAccount(t *testing.T) {
 	}
 	if _, ok := st.Find("a"); !ok {
 		t.Fatal("the shown account was removed from the store")
+	}
+}
+
+// Signing out the store default while another account is shown makes the shown
+// one the default, so the next launch opens on it and not on whichever account
+// is first in the file.
+func TestForgetDefaultAccountKeepsShownOne(t *testing.T) {
+	for _, c := range []struct{ name, def, forget, shown, want string }{
+		{"default goes, another is shown", "b", "b", "c", "c"},
+		{"a background account goes", "c", "b", "c", "c"},
+		{"nothing shown: first account, as before", "b", "b", "", "a"},
+		{"shown account no longer configured", "b", "b", "gone", "a"},
+	} {
+		d := config.Dirs{Config: t.TempDir(), Data: t.TempDir()}
+		if err := account.Update(d.AccountsFile(), func(s *account.Store) error {
+			for _, id := range []string{"a", "b", "c"} {
+				s.Upsert(account.Account{ID: id, ServerURL: "https://" + id + ".example", LoginName: id})
+			}
+			return s.SetDefault(c.def)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		noSecret := func(string) error { return nil }
+		if err := forgetAccountFiles(d, c.forget, c.shown, false, noSecret, (&App{}).clearSyncData); err != nil {
+			t.Fatal(err)
+		}
+		st, err := account.LoadStore(d.AccountsFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := st.Default(); got.ID != c.want {
+			t.Errorf("%s: default is %q, want %q", c.name, got.ID, c.want)
+		}
+	}
+}
+
+// The shown sign-out stops the target as a background account too, before its
+// data goes: a switch can finish between choosing the route and stopping the
+// engine. The flow needs a live app, so this checks the order in the source.
+func TestSignOutStopsTargetBeforeClearing(t *testing.T) {
+	src, err := os.ReadFile("service.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, fn, ok := strings.Cut(string(src), "func (a *App) SignOut(acct string, clearData bool) string {")
+	if !ok {
+		t.Fatal("SignOut not found")
+	}
+	fn, _, _ = strings.Cut(fn, "\n}")
+	engine, second, clear := strings.Index(fn, "a.stopEngine()"), strings.Index(fn, "a.stopSecondary(target)"), strings.Index(fn, "a.clearSyncData(")
+	if engine < 0 || second < engine || clear < second {
+		t.Errorf("order is stopEngine %d, stopSecondary %d, clearSyncData %d; want them rising", engine, second, clear)
+	}
+}
+
+// An account that signed out while its engine was being built must be stopped
+// again, but a file that can't be read isn't a sign-out.
+func TestAccountConfigured(t *testing.T) {
+	d := config.Dirs{Config: t.TempDir(), Data: t.TempDir()}
+	if err := account.Update(d.AccountsFile(), func(s *account.Store) error {
+		s.Upsert(account.Account{ID: "a", ServerURL: "https://a.example", LoginName: "a"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !accountConfigured(d, "a") || accountConfigured(d, "b") {
+		t.Errorf("a = %v, b = %v; want true, false", accountConfigured(d, "a"), accountConfigured(d, "b"))
+	}
+	if err := os.WriteFile(d.AccountsFile(), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !accountConfigured(d, "a") {
+		t.Error("an unreadable accounts file counted as signed out")
 	}
 }

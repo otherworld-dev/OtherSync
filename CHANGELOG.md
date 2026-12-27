@@ -23,6 +23,46 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   which no longer accepts the email address in file paths (#41).
 - Files locked by an account that signs in with an email address no longer show
   as locked by someone else.
+- Clicking "Sync paused, needs review" in the flyout opens the account's page in
+  Settings, where the reason, the affected files and the Resume button are.
+- Nextcloud app shortcuts now appear in the Start menu on Windows 10 and on
+  Microsoft Store installs. Ones made with an earlier version turn up after the
+  next start.
+- Signing out an account while switching to another one no longer changes which
+  account opens at the next start.
+- Updating from inside the app works when the Windows user name has an accent or
+  an apostrophe in it. Before, the app closed for the update and didn't come
+  back. The update's download address is also checked before use.
+- An account signed out while it was still starting no longer keeps syncing until
+  the app is restarted.
+- A folder removed from syncing, and added again while its last sync was still
+  running, could no longer be stopped. Files deleted from it afterwards were then
+  deleted on the server too.
+- A file moved or renamed on this PC is now only moved on the server. Depending on
+  the two names, a delete of the old one was sent as well.
+- A file edited while an account was being switched from virtual to live files
+  could be deleted with the edit in it. It is now kept.
+- Right after leaving virtual files, a missing file is always restored rather than
+  deleted on the server, even if the app can't read which folders that applies to.
+- That restoring now stops as soon as the folder is complete, and not before. If
+  nothing was missing it carried on, so a file you deleted came back, and a quick
+  sync in between could end it early, after which files still missing here were
+  deleted on the server.
+- Linux: app windows open the app rather than staying on the loading screen, links
+  to other sites open in your browser, the flyout opens beside the panel and from
+  the tray menu, and signing in says what to do when there is no password store.
+- Virtual files: opening a folder no longer leads to the same request to the server
+  being repeated several times a second when Windows asks for it in capitals.
+- When a file here and a folder on the server had the same name, the folder could be
+  deleted on the server if it was empty. It is now made here, beside your file's
+  conflicted copy.
+- The flyout keeps saying that syncing has stopped, or that a folder is paused for
+  review, for as long as it is true. The next quiet check used to put "Up to date"
+  over it.
+- A folder link (junction or symlink) inside a sync folder is now left alone. With
+  live files it failed on every sync and was renamed to a conflicted copy, and with
+  virtual files it went to the server as an empty folder.
+- A folder that came back in a quick sync could be missing some of its files.
 
 ## [0.5.0] - 2026-12-02
 

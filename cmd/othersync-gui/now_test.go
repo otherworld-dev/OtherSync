@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"math"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -74,6 +75,18 @@ func TestComposeNow(t *testing.T) {
 		{name: "paused with conflicts",
 			in:    nowInput{Paused: true, Attention: AttentionInfo{Conflicts: 1}},
 			state: "attention", main: "1 item needs you", sub: "1 conflict", tab: "conflicts"},
+		{name: "folder paused for review",
+			in:    nowInput{Frozen: 1, FrozenID: "me@x", Problem: "Sync paused — needs review"},
+			state: "attention", main: "Sync paused — needs review", sub: "1 folder", tab: "review:me@x"},
+		{name: "folders paused for review, beside a conflict and a user pause",
+			in:    nowInput{Frozen: 2, FrozenID: "me@x", Paused: true, Attention: AttentionInfo{Conflicts: 1}},
+			state: "attention", main: "Sync paused — needs review", sub: "2 folders, 1 other item needs you", tab: "review:me@x"},
+		{name: "folder paused for review while offline",
+			in:    nowInput{Frozen: 1, FrozenID: "me@x", Offline: true},
+			state: "attention", main: "Sync paused — needs review", sub: "1 folder", tab: "review:me@x"},
+		{name: "signing in again comes before a review",
+			in:    nowInput{Frozen: 1, FrozenID: "me@x", SignIn: []string{"Work"}, SignInID: "w@x"},
+			state: "attention", main: "Work needs signing in again", sub: "", tab: "signin:w@x"},
 		{name: "paused",
 			in:    nowInput{Paused: true, Waiting: 4},
 			state: "paused", main: "Paused", sub: "4 changes waiting", tab: "activity"},
@@ -182,13 +195,17 @@ func TestNowEmitterThrottles(t *testing.T) {
 		lastEmit.Store(time.Now().UnixNano())
 	})
 	start := time.Now()
+	var lastNudge time.Time
 	for i := 0; i < 100; i++ {
+		lastNudge = time.Now() // before the nudge: its emit can come at once
 		e.nudge()
 		time.Sleep(time.Millisecond)
 	}
-	lastNudge := time.Now()
-	spent := lastNudge.Sub(start)
-	time.Sleep(200 * time.Millisecond)
+	spent := time.Since(start)
+	for end := time.Now().Add(5 * time.Second); lastEmit.Load() < lastNudge.UnixNano() && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond) // and no more than that one
 	// 100 ms of nudges at one emit per 50 ms: 2 to 4 emits. A loaded machine
 	// can stretch the nudging, and the bound stretches with it.
 	max := int32(4)
@@ -592,5 +609,31 @@ func TestSignedOutOthers(t *testing.T) {
 	}
 	if logins, first := signedOutOthers(accts, nil, "a"); logins != nil || first != "" {
 		t.Errorf("none lost: got %v / %q", logins, first)
+	}
+}
+
+// The review tab reaches the Settings window whole: an account ID can hold
+// spaces and characters with a meaning in an address.
+func TestSettingsQueryEscapesAccountID(t *testing.T) {
+	id := "Test User+1@cloud.example.com/next cloud&x=1#y"
+	q, err := url.ParseQuery(strings.TrimPrefix(settingsQuery(accountTab+id), "?"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := q.Get("tab"); got != accountTab+id {
+		t.Errorf("tab = %q, want %q", got, accountTab+id)
+	}
+}
+
+// Paused folders count across accounts, and the first account with any is the
+// one the line opens.
+func TestCountFrozen(t *testing.T) {
+	n := map[string]int{"b": 2, "c": 1}
+	engines := []*nowEngine{{id: "a", shown: true}, {id: "b"}, {id: "c"}}
+	if total, first := countFrozen(engines, func(ne *nowEngine) int { return n[ne.id] }); total != 3 || first != "b" {
+		t.Errorf("got %d, %q; want 3, b", total, first)
+	}
+	if total, first := countFrozen(engines, func(*nowEngine) int { return 0 }); total != 0 || first != "" {
+		t.Errorf("got %d, %q; want none", total, first)
 	}
 }

@@ -49,6 +49,7 @@ type davNode struct {
 	perm     string
 	checksum string // SHA1 hex sent as OC-Checksum on GET; need not match body
 	fileid   string // oc:fileid served in listings ("" = none); stable across a move
+	listSHA  string // SHA1 hex served as oc:checksums in listings ("" = none)
 }
 
 // fakeDAV serves just enough WebDAV for real sync passes: PROPFIND depth 1
@@ -112,7 +113,19 @@ func (f *fakeDAV) putBody(p string) string {
 	return f.puts[p]
 }
 
-func (f *fakeDAV) setNode(p string, n davNode)     { f.mu.Lock(); f.nodes[p] = n; f.mu.Unlock() }
+func (f *fakeDAV) setNode(p string, n davNode) { f.mu.Lock(); f.nodes[p] = n; f.mu.Unlock() }
+
+// nodeNames lists every path the fake server holds.
+func (f *fakeDAV) nodeNames() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.nodes))
+	for p := range f.nodes {
+		out = append(out, p)
+	}
+	return out
+}
+
 func (f *fakeDAV) delNode(p string)                { f.mu.Lock(); delete(f.nodes, p); f.mu.Unlock() }
 func (f *fakeDAV) setFailPF(dir string, code int)  { f.mu.Lock(); f.failPF[dir] = code; f.mu.Unlock() }
 func (f *fakeDAV) clearFailPF(dir string)          { f.mu.Lock(); delete(f.failPF, dir); f.mu.Unlock() }
@@ -280,7 +293,7 @@ func (f *fakeDAV) row(p string, n davNode) string {
 	}
 	// Files carry a fixed Last-Modified (unix 1700000000): the adopt scan
 	// classifies against it, so tests must see it survive cold AND warm scans.
-	return fmt.Sprintf(`<d:response><d:href>%s</d:href><d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype/><d:getetag>&quot;%s&quot;</d:getetag><d:getcontentlength>%d</d:getcontentlength><d:getlastmodified>Tue, 14 Nov 2023 22:13:20 GMT</d:getlastmodified>%s<oc:permissions>%s</oc:permissions></d:prop></d:propstat></d:response>`, href, n.etag, len(n.body), davFileID(n), perm)
+	return fmt.Sprintf(`<d:response><d:href>%s</d:href><d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype/><d:getetag>&quot;%s&quot;</d:getetag><d:getcontentlength>%d</d:getcontentlength><d:getlastmodified>Tue, 14 Nov 2023 22:13:20 GMT</d:getlastmodified>%s<oc:permissions>%s</oc:permissions></d:prop></d:propstat></d:response>`, href, n.etag, len(n.body), davFileID(n)+davChecksums(n), perm)
 }
 
 func davFileID(n davNode) string {
@@ -288,6 +301,13 @@ func davFileID(n davNode) string {
 		return ""
 	}
 	return "<oc:fileid>" + n.fileid + "</oc:fileid>"
+}
+
+func davChecksums(n davNode) string {
+	if n.listSHA == "" {
+		return ""
+	}
+	return "<oc:checksums><oc:checksum>SHA1:" + n.listSHA + "</oc:checksum></oc:checksums>"
 }
 
 func davUnder(p, dir string) bool {
