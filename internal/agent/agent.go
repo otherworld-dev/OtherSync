@@ -4596,6 +4596,17 @@ func (e *Engine) finishAction(p Pair, pk string, remote map[string]engine.Remote
 	return problems, false
 }
 
+// endPostRevert ends the time in which a missing file is restored rather than
+// deleted on the server (config.MarkPostRevert). Only for a clean FULL pass:
+// that one has seen the whole folder match the server, a quick check has only
+// seen the part it was about.
+func (e *Engine) endPostRevert(p Pair) {
+	if e.dirs.IsPostRevert(p.LocalDir) {
+		_ = e.dirs.ClearPostRevert(p.LocalDir)
+		slog.Info("post-revert restore window closed", "dir", p.LocalDir)
+	}
+}
+
 // applyPlan filters, executes, and reports a reconciliation plan — shared by the
 // full SyncOnce and the scoped SyncScope, so both behave identically once a plan
 // exists. actions/remote are keyed relative to the pair root regardless of scope.
@@ -4839,6 +4850,9 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		if base != nil && len(skippedDamaged) == 0 && len(laneHeld) == 0 {
 			e.clearCheckpoint(st, pk) // clean pass — the crawl's rescue rows served their purpose
 		}
+		if base != nil && fullScan && len(unfinished) == 0 {
+			e.endPostRevert(p)
+		}
 		// A quiet pass must still clear "Scanning…" — nothing else will until the
 		// next delta runs, which used to leave the flyout stuck for minutes.
 		//
@@ -4929,14 +4943,8 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	for _, c := range ex.Pending {
 		problems = append(problems, c.Path)
 	}
-	if err == nil && len(problems) == 0 && base != nil {
-		// A clean full pass means the local tree now matches the server, so the
-		// post-revert safety net has done its job and normal delete semantics
-		// can resume.
-		if e.dirs.IsPostRevert(p.LocalDir) {
-			_ = e.dirs.ClearPostRevert(p.LocalDir)
-			slog.Info("post-revert restore window closed", "dir", p.LocalDir)
-		}
+	if err == nil && len(problems) == 0 && base != nil && fullScan {
+		e.endPostRevert(p)
 	}
 	if err == nil {
 		maintainDirBaselines(st, pk, base, remote, problems)

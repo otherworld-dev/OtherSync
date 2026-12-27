@@ -44,6 +44,10 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   could be deleted with the edit in it. It is now kept.
 - Right after leaving virtual files, a missing file is always restored rather than
   deleted on the server, even if the app can't read which folders that applies to.
+- That restoring now stops as soon as the folder is complete, and not before. If
+  nothing was missing it carried on, so a file you deleted came back, and a quick
+  sync in between could end it early, after which files still missing here were
+  deleted on the server.
 - Linux: app windows open the app rather than staying on the loading screen, links
   to other sites open in your browser, the flyout opens beside the panel and from
   the tray menu, and signing in says what to do when there is no password store.
