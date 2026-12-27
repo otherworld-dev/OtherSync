@@ -102,6 +102,12 @@ func newModeRig(t *testing.T) *modeRig {
 				r.addMount(s.OnDemandRoot, &odMount{accountID: id})
 			}
 		},
+		mount: func(e *agent.Engine) {
+			note("mount", e.Account.ID)
+			s, _ := d.WithAccount(e.Account.ID).LoadAccountState()
+			r.addMount(s.OnDemandRoot, &odMount{accountID: e.Account.ID})
+			r.refuseMount(e.Account.ID, "")
+		},
 		clearDir: func(dir string) error { note("clear", filepath.Base(dir)); return r.clearErr },
 		settled: func(id, mode string, before map[string]string, rootChanged bool) {
 			note("settled", id)
@@ -896,6 +902,53 @@ func TestAccountHeldByAnothersFolderSaysSo(t *testing.T) {
 			}
 			if in := r.gatherNow(r.eng, AttentionInfo{}, time.Now()); in.Frozen != 0 {
 				t.Errorf("once sorted the flyout still counts %d", in.Frozen)
+			}
+		})
+	}
+}
+
+// An account on virtual files that waited for another account's folder is
+// connected when that folder goes, shown or in the background, and not before.
+func TestFreedFolderIsMounted(t *testing.T) {
+	for _, id := range []string{"a", "b"} {
+		t.Run(id, func(t *testing.T) {
+			r := newModeRig(t)
+			other := map[string]string{"a": "b", "b": "a"}[id]
+			root := filepath.Join(r.home, "mine")
+			if err := r.d.WithAccount(id).UpdateAccountState(func(s *config.AccountState) {
+				s.SyncMode, s.BaseDir, s.OnDemandRoot = "ondemand", root, root
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_ = r.d.WithAccount(other).SetAccountSyncMode("live")
+			_ = r.d.WithAccount(other).SavePairs([]config.SyncPair{{LocalDir: filepath.Join(root, "x"), RemoteRoot: "x"}})
+
+			r.refuseShared(id, "Used by the other.")
+			r.mountFreed()
+			if r.accountMounted(id) {
+				t.Fatal("mounted while the other account still syncs in it")
+			}
+			_ = r.d.WithAccount(other).SavePairs(nil)
+			release := r.holdAccount(id)
+			r.mountFreed()
+			if r.accountMounted(id) {
+				t.Fatal("mounted in the middle of a switch")
+			}
+			release()
+
+			r.refuseMount(id, "Its drive is away.")
+			r.mountFreed()
+			if r.accountMounted(id) {
+				t.Fatal("mounted although it was refused for another reason")
+			}
+
+			r.refuseShared(id, "Used by the other.")
+			r.regateAll()
+			for i := 0; i < 200 && !r.accountMounted(id); i++ {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !r.accountMounted(id) || r.notMounted(id) != "" {
+				t.Fatalf("still not connected: %q", r.notMounted(id))
 			}
 		})
 	}

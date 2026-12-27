@@ -139,6 +139,9 @@ type App struct {
 	// mountRefused is why an account's folder wasn't mounted last time (account
 	// ID -> message), e.g. because it overlaps another account's folder.
 	mountRefused map[string]string
+	// mountWaits marks the accounts whose folder was refused because another
+	// account uses it: it is mounted once that one lets go (mountFreed).
+	mountWaits map[string]bool
 	// finishFailed is why an account now on live files couldn't give up its
 	// virtual-files root last time (account id -> message; stillvirtual.go).
 	finishFailed map[string]string
@@ -709,7 +712,7 @@ func (a *App) mountSecondaryOnDemand(eng *agent.Engine) {
 		return // renamed or moved away: wait for it rather than re-create it
 	}
 	if msg := a.syncClashFor(eng.Account.ID, root); msg != "" {
-		a.refuseMount(eng.Account.ID, msg)
+		a.refuseShared(eng.Account.ID, msg)
 		a.warnFolderClash(eng.Account, root, msg)
 		return
 	}
@@ -1366,7 +1369,7 @@ func (a *App) mountAccountOnDemand() {
 	// Never mount a folder another account is syncing: both would then own
 	// one folder and see each other's files as their own (GitHub #11).
 	if msg := a.syncClashFor(a.eng.Account.ID, dir); msg != "" {
-		a.refuseMount(id, msg)
+		a.refuseShared(id, msg)
 		a.warnFolderClash(a.eng.Account, dir, msg)
 		return
 	}

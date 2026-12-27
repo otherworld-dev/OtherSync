@@ -222,6 +222,25 @@ func (a *App) refuseMount(id, why string) {
 		a.mountRefused = map[string]string{}
 	}
 	a.mountRefused[id] = why
+	delete(a.mountWaits, id)
+}
+
+// refuseShared is refuseMount for a folder another account uses, which is
+// mounted once it is free (mountFreed).
+func (a *App) refuseShared(id, why string) {
+	a.refuseMount(id, why)
+	a.switchMu.Lock()
+	defer a.switchMu.Unlock()
+	if a.mountWaits == nil {
+		a.mountWaits = map[string]bool{}
+	}
+	a.mountWaits[id] = true
+}
+
+func (a *App) waitsForFolder(id string) bool {
+	a.switchMu.Lock()
+	defer a.switchMu.Unlock()
+	return a.mountWaits[id]
 }
 
 func (a *App) mountRefusal(id string) string {
@@ -342,6 +361,7 @@ type modeSteps struct {
 	convertBack func(ctx context.Context, id, root string, progress func(done, total int)) error
 	stopEngine  func(id string, shown bool)
 	startEngine func(id string, shown bool, prev *agent.Engine)
+	mount       func(eng *agent.Engine) // an account on virtual files whose engine runs
 	clearDir    func(dir string) error
 	settled     func(id, mode string, before map[string]string, rootChanged bool)
 	// For the flows that restart everything around a switch (signinagain.go).
@@ -384,6 +404,13 @@ func (a *App) steps() modeSteps {
 				if ac, found := st.Find(id); found {
 					a.startSecondary(a.ctx, d, ac, prev)
 				}
+			}
+		},
+		mount: func(eng *agent.Engine) {
+			if a.isShown(eng) {
+				a.mountAccountOnDemand()
+			} else {
+				a.mountSecondaryOnDemand(eng)
 			}
 		},
 		clearDir: deleteDirContents,

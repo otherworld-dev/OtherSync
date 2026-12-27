@@ -411,6 +411,66 @@ func (a *App) regateAll() {
 	for _, se := range a.secs() {
 		_ = se.eng.ReloadPairs()
 	}
+	// The same for an account on virtual files. Not from here: some callers
+	// hold engineMu, others are answering the window.
+	for _, eng := range a.runningEngines() {
+		if a.waitsForFolder(eng.Account.ID) {
+			go a.mountFreed()
+			return
+		}
+	}
+}
+
+func (a *App) runningEngines() []*agent.Engine {
+	var out []*agent.Engine
+	if eng := a.eng; eng != nil {
+		out = append(out, eng)
+	}
+	for _, se := range a.secs() {
+		out = append(out, se.eng)
+	}
+	return out
+}
+
+// mountFreed mounts the folder of each account on virtual files that was held
+// back because another account used it, if none does now.
+func (a *App) mountFreed() {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if a.closing.Load() {
+		return
+	}
+	d, err := config.Resolve()
+	if err != nil {
+		return
+	}
+	mounted := false
+	for _, eng := range a.runningEngines() {
+		id := eng.Account.ID
+		if !a.waitsForFolder(id) || a.accountMounted(id) || a.heldAccount(id) != "" || a.jobOf(id) != nil {
+			continue
+		}
+		if mode, err := a.modeOf(id); err != nil || mode != config.ModeOnDemand {
+			continue
+		}
+		s, err := d.WithAccount(id).LoadAccountState()
+		if err != nil {
+			continue
+		}
+		root := onDemandRootOrder(wholeAccountPair(eng), s.OnDemandRoot, s.BaseDir)
+		if root == "" || a.syncClashFor(id, root) != "" {
+			continue // asked here, as mounting would show the notification again
+		}
+		slog.Info("the account's folder is free again; mounting it", "account", eng.Account.LoginName, "dir", root)
+		a.steps().mount(eng)
+		mounted = mounted || a.accountMounted(id)
+	}
+	if !mounted {
+		return
+	}
+	a.syncSidebar()
+	a.nudgeNow()
+	a.emit("account")
 }
 
 // abandonedRoots picks, from the roots mounted before a virtual-files restart,
