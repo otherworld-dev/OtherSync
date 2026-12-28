@@ -133,3 +133,24 @@ func TestParseThumbnailRequestClamps(t *testing.T) {
 		}
 	}
 }
+
+func TestInsideRequest(t *testing.T) {
+	r, w, done := roundTrip(t, Handlers{Inside: func(p string) bool { return p == `C:\Sync\é.txt` }})
+	defer done()
+	go io.WriteString(w, "IS_INSIDE:C:\\Sync\\é.txt\nIS_INSIDE:C:\\other.txt\n")
+	for _, want := range []string{"INSIDE:YES\n", "INSIDE:NO\n"} {
+		if line, _ := r.ReadString('\n'); line != want {
+			t.Errorf("reply = %q, want %q", line, want)
+		}
+	}
+}
+
+// Nobody to ask: the menu stays as it was.
+func TestInsideRequestWithoutHandler(t *testing.T) {
+	r, w, done := roundTrip(t, Handlers{})
+	defer done()
+	go io.WriteString(w, "IS_INSIDE:C:\\other.txt\n")
+	if line, _ := r.ReadString('\n'); line != "INSIDE:YES\n" {
+		t.Errorf("reply = %q", line)
+	}
+}

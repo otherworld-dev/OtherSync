@@ -117,7 +117,7 @@ func (a *App) thumbnailFor(localPath string, px int) []byte {
 	remote := ""
 	if id, err := cfapi.PlaceholderIdentity(localPath); err == nil && len(id) > 0 {
 		remote = string(id)
-	} else if r, ok := a.remotePathForLocal(localPath); ok {
+	} else if _, r, ok := a.remotePathForLocal(localPath); ok {
 		remote = r
 	}
 	if remote == "" {

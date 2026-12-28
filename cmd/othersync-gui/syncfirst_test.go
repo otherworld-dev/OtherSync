@@ -143,28 +143,6 @@ func TestSyncFirstToastsAreSpacedOut(t *testing.T) {
 	}
 }
 
-// Started by the menu, with no engine yet: every path asked for is kept, not
-// just the last one, and handed back once.
-func TestSyncFirstBeforeTheEngineIsReady(t *testing.T) {
-	a := &App{}
-	a.syncFirstLocalPath(`C:\Sync\a.txt`)
-	a.syncFirstLocalPath(`C:\Sync\b.txt`)
-	a.syncFirstLocalPath("") // an empty argument is nothing
-	got := a.takePendingSyncFirst()
-	if len(got) != 2 || got[0] != `C:\Sync\a.txt` || got[1] != `C:\Sync\b.txt` {
-		t.Fatalf("pending = %v", got)
-	}
-	if again := a.takePendingSyncFirst(); len(again) != 0 {
-		t.Fatalf("the pending paths were handed back twice: %v", again)
-	}
-	for i := 0; i < pendingSyncFirstMax+10; i++ {
-		a.queueSyncFirst(`C:\Sync\many.txt`)
-	}
-	if n := len(a.takePendingSyncFirst()); n != pendingSyncFirstMax {
-		t.Fatalf("kept %d pending paths, want at most %d", n, pendingSyncFirstMax)
-	}
-}
-
 // The menu's argument reaches the handler from a second launch and from the
 // launch that started the app.
 func TestSyncFirstArgument(t *testing.T) {

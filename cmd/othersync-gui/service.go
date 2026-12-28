@@ -71,50 +71,46 @@ type App struct {
 	revealMu  sync.Mutex // guards revealAt
 	revealAt  time.Time  // when the pending nudgeAfter fires (past = none)
 
-	app             *application.App
-	ctx             context.Context
-	eng             *agent.Engine
-	status          statusLine // the shown engine's status text; only via setStatus/Status/status.get
-	statusWin       *application.WebviewWindow
-	statusTab       string // tab the status window should open on ("" = default)
-	settingsWin     *application.WebviewWindow
-	loginWin        *application.WebviewWindow
-	loginMu         sync.Mutex         // guards loginCancel
-	setupMu         sync.Mutex         // guards setupOpen
-	setupOpen       map[string]bool    // accounts whose setup is still choosing a folder (GitHub #11)
-	loginCancel     context.CancelFunc // cancels the in-flight login-flow poll (nil when none)
-	shareWin        *application.WebviewWindow
-	sharePath       string
-	pendingShare    string // local path to share once the engine is ready
-	versionsWin     *application.WebviewWindow
-	versionPath     string
-	pendingVersions string // local path to show versions for once the engine is ready
-	tray            *application.SystemTray
-	flyout          *application.WebviewWindow // the tray flyout panel (for live resize)
-	engCancel       context.CancelFunc         // stops the running engine (sign-out)
-	logsWin         *application.WebviewWindow
-	appWinsMu       sync.Mutex                            // guards appWins + appOpening (accessed from binding, event and main goroutines)
-	appWins         map[string]*application.WebviewWindow // Nextcloud-app windows by app id
-	appOpening      map[string]bool                       // opens in flight (coalesces double-clicks during the slow app-list fetch)
-	pendingApp      string                                // app id to open once the engine is ready (--app launch)
-	startRetrying   atomic.Bool                           // one engine-start retry loop at a time
-	authLost        atomic.Bool                           // the server turned our credentials down; cleared once an engine starts
-	started         chan struct{}                         // closed once the Wails main loop runs (see afterStart); nil = assume running
-	overlayServe    sync.Once                             // the status pipe is process-global; serve it once
-	thumbs          thumbFetcher                          // server previews for online-only files (thumbnail.go)
-	appsCacheMu     sync.Mutex
-	appsCache       []transport.App // last-fetched navigation apps (flyout refreshes keep it warm)
-	appsCacheAt     time.Time
-	onDemandMounts  map[string]*odMount // local dir -> active mount; only via mounts()/addMount/… (mapsMu)
-	mapsMu          sync.RWMutex        // guards onDemandMounts, secondaries and odMount.watcher
-	pendingKeep     string              // on-demand path to pin once mounts are ready
-	pendingFree     string              // on-demand path to free up once mounts are ready
-	// "Sync this first" from the Explorer menu (syncfirst.go): the paths asked
-	// for before the engine was ready, and when each kind of toast was last
-	// shown. All three guarded by syncFirstMu.
-	syncFirstMu      sync.Mutex
-	pendingSyncFirst []string
-	syncFirstSaid    map[string]time.Time
+	app            *application.App
+	ctx            context.Context
+	eng            *agent.Engine
+	status         statusLine // the shown engine's status text; only via setStatus/Status/status.get
+	statusWin      *application.WebviewWindow
+	statusTab      string // tab the status window should open on ("" = default)
+	settingsWin    *application.WebviewWindow
+	loginWin       *application.WebviewWindow
+	loginMu        sync.Mutex         // guards loginCancel
+	setupMu        sync.Mutex         // guards setupOpen
+	setupOpen      map[string]bool    // accounts whose setup is still choosing a folder (GitHub #11)
+	loginCancel    context.CancelFunc // cancels the in-flight login-flow poll (nil when none)
+	shareWin       *application.WebviewWindow
+	sharePath      string
+	shareAcct      string // account sharePath belongs to
+	versionsWin    *application.WebviewWindow
+	versionPath    string
+	versionAcct    string // account versionPath belongs to
+	tray           *application.SystemTray
+	flyout         *application.WebviewWindow // the tray flyout panel (for live resize)
+	engCancel      context.CancelFunc         // stops the running engine (sign-out)
+	logsWin        *application.WebviewWindow
+	appWinsMu      sync.Mutex                            // guards appWins + appOpening (accessed from binding, event and main goroutines)
+	appWins        map[string]*application.WebviewWindow // Nextcloud-app windows by app id
+	appOpening     map[string]bool                       // opens in flight (coalesces double-clicks during the slow app-list fetch)
+	pendingApp     string                                // app id to open once the engine is ready (--app launch)
+	startRetrying  atomic.Bool                           // one engine-start retry loop at a time
+	authLost       atomic.Bool                           // the server turned our credentials down; cleared once an engine starts
+	started        chan struct{}                         // closed once the Wails main loop runs (see afterStart); nil = assume running
+	overlayServe   sync.Once                             // the status pipe is process-global; serve it once
+	thumbs         thumbFetcher                          // server previews for online-only files (thumbnail.go)
+	appsCacheMu    sync.Mutex
+	appsCache      []transport.App // last-fetched navigation apps (flyout refreshes keep it warm)
+	appsCacheAt    time.Time
+	onDemandMounts map[string]*odMount // local dir -> active mount; only via mounts()/addMount/… (mapsMu)
+	mapsMu         sync.RWMutex        // guards onDemandMounts, secondaries and odMount.watcher
+	menu           menuQueue           // Explorer menu requests made before the accounts were running (explorermenu.go)
+	// When each kind of "Sync this first" toast was last shown (syncfirst.go).
+	syncFirstMu   sync.Mutex
+	syncFirstSaid map[string]time.Time
 	// engineMu is held while accounts are stopped and started (a mode switch,
 	// an account switch, a sign-in or sign-out, the start retry), so two of
 	// those never work on the engines at once. Never taken on the UI thread:
@@ -231,14 +227,6 @@ func (a *App) mount(dir string) *odMount {
 	a.mapsMu.RLock()
 	defer a.mapsMu.RUnlock()
 	return a.onDemandMounts[dir]
-}
-
-// mountsReady reports whether any mount has ever been registered (the
-// "mounts not ready yet" test of the Explorer verbs).
-func (a *App) mountsReady() bool {
-	a.mapsMu.RLock()
-	defer a.mapsMu.RUnlock()
-	return a.onDemandMounts != nil
 }
 
 func (a *App) addMount(dir string, m *odMount) {
@@ -408,8 +396,12 @@ func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 		if _, err := overlay.Serve(a.ctx, overlay.Handlers{
 			Status:    a.fileStatus,
 			Thumbnail: a.thumbnailFor,
+			Inside:    a.insideSyncFolder,
 		}); err != nil {
 			slog.Warn("overlay status server not started", "err", err)
+		}
+		if shellmenu.Supported() {
+			go a.keepMenuFolders(a.ctx)
 		}
 	})
 	eng.SetOverlayRefresh(overlay.NotifyChange)
@@ -469,31 +461,6 @@ func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 		_ = eng.Run(runCtx, toAgentPairs(pairs), func(agent.Pair, transfer.Stats) {})
 	}()
 
-	// Handle a share requested before the engine was ready (e.g. the app was
-	// launched directly from the Explorer "Share" menu).
-	if a.pendingShare != "" {
-		p := a.pendingShare
-		a.pendingShare = ""
-		application.InvokeAsync(func() { a.shareLocalPath(p) })
-	}
-	if a.pendingVersions != "" {
-		p := a.pendingVersions
-		a.pendingVersions = ""
-		application.InvokeAsync(func() { a.versionsLocalPath(p) })
-	}
-	if a.pendingKeep != "" {
-		p := a.pendingKeep
-		a.pendingKeep = ""
-		application.InvokeAsync(func() { a.keepLocalPath(p) })
-	}
-	if a.pendingFree != "" {
-		p := a.pendingFree
-		a.pendingFree = ""
-		application.InvokeAsync(func() { a.freeLocalPath(p) })
-	}
-	for _, p := range a.takePendingSyncFirst() {
-		application.InvokeAsync(func() { a.syncFirstLocalPath(p) })
-	}
 	if a.pendingApp != "" {
 		id := a.pendingApp
 		a.pendingApp = ""
@@ -510,6 +477,12 @@ func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 	// second one beside it — which is exactly the duplicate that survived two
 	// attempts to fix it further down the call.
 	a.syncSidebar()
+
+	// What the Explorer menu asked for while the app was starting. After every
+	// account is up, as the file may belong to a background one.
+	for _, q := range a.menu.open() {
+		application.InvokeAsync(func() { a.runMenuVerb(q.verb, q.path) })
+	}
 
 	// Once per launch, with every account mounted: clear roots and sidebar
 	// entries older versions left behind (GitHub #10).
@@ -4194,8 +4167,11 @@ func bringToFront(w *application.WebviewWindow) {
 	w.SetAlwaysOnTop(false)
 }
 
-func (a *App) OpenShare(remotePath string) {
-	a.sharePath = strings.Trim(remotePath, "/")
+func (a *App) OpenShare(remotePath string) { a.openShareFor(a.shownID(), remotePath) }
+
+// openShareFor is OpenShare for a path on a given account.
+func (a *App) openShareFor(acct, remotePath string) {
+	a.shareAcct, a.sharePath = acct, strings.Trim(remotePath, "/")
 	if a.shareWin != nil {
 		bringToFront(a.shareWin)
 		a.emit("share:target") // tell the window to reload for the new path
@@ -4213,10 +4189,11 @@ func (a *App) ShareTarget() string { return a.sharePath }
 
 // ShareList returns the existing shares on the target path.
 func (a *App) ShareList() []ShareDTO {
-	if a.eng == nil || a.sharePath == "" {
+	eng, _ := a.acctEngine(a.shareAcct)
+	if eng == nil || a.sharePath == "" {
 		return nil
 	}
-	shares, err := a.eng.ListShares(a.ctx, a.sharePath)
+	shares, err := eng.ListShares(a.ctx, a.sharePath)
 	if err != nil {
 		slog.Warn("list shares failed", "path", a.sharePath, "err", err)
 		return nil
@@ -4241,45 +4218,48 @@ func sharePerms(allowEdit bool) int {
 // CreatePublicLink creates a public-link share on the target path. password and
 // expiration ("YYYY-MM-DD") are optional. Returns "" on success or an error.
 func (a *App) CreatePublicLink(password, expiration string, allowEdit bool) string {
-	if a.eng == nil {
+	eng, _ := a.acctEngine(a.shareAcct)
+	if eng == nil {
 		return "not signed in"
 	}
-	_, err := a.eng.CreatePublicLink(a.ctx, a.sharePath, transport.PublicLinkOptions{
+	_, err := eng.CreatePublicLink(a.ctx, a.sharePath, transport.PublicLinkOptions{
 		Password: password, Permissions: sharePerms(allowEdit), Expiration: expiration,
 	})
 	if err != nil {
 		return err.Error()
 	}
 	notify.Toast("Public link created", filepath.Base(a.sharePath)+" now has a shareable link", "")
-	go a.eng.RefreshShares(a.ctx) // the shared marker appears without waiting for the poll
+	go eng.RefreshShares(a.ctx) // the shared marker appears without waiting for the poll
 	return ""
 }
 
 // CreateUserShare shares the target path with another user. Returns "" on success.
 func (a *App) CreateUserShare(user string, allowEdit bool) string {
-	if a.eng == nil {
+	eng, _ := a.acctEngine(a.shareAcct)
+	if eng == nil {
 		return "not signed in"
 	}
 	if strings.TrimSpace(user) == "" {
 		return "enter a username"
 	}
-	if _, err := a.eng.CreateUserShare(a.ctx, a.sharePath, strings.TrimSpace(user), sharePerms(allowEdit)); err != nil {
+	if _, err := eng.CreateUserShare(a.ctx, a.sharePath, strings.TrimSpace(user), sharePerms(allowEdit)); err != nil {
 		return err.Error()
 	}
 	notify.Toast("Shared", filepath.Base(a.sharePath)+" shared with "+strings.TrimSpace(user), "")
-	go a.eng.RefreshShares(a.ctx)
+	go eng.RefreshShares(a.ctx)
 	return ""
 }
 
 // DeleteShare removes a share by ID. Returns "" on success.
 func (a *App) DeleteShare(id string) string {
-	if a.eng == nil {
+	eng, _ := a.acctEngine(a.shareAcct)
+	if eng == nil {
 		return "not signed in"
 	}
-	if err := a.eng.DeleteShare(a.ctx, id); err != nil {
+	if err := eng.DeleteShare(a.ctx, id); err != nil {
 		return err.Error()
 	}
-	go a.eng.RefreshShares(a.ctx) // an unshared folder drops its marker promptly
+	go eng.RefreshShares(a.ctx) // an unshared folder drops its marker promptly
 	return ""
 }
 
@@ -4299,8 +4279,11 @@ type VersionDTO struct {
 
 // OpenVersions opens (or focuses) the version-history window for a remote,
 // files-root-relative path.
-func (a *App) OpenVersions(remotePath string) {
-	a.versionPath = strings.Trim(remotePath, "/")
+func (a *App) OpenVersions(remotePath string) { a.openVersionsFor(a.shownID(), remotePath) }
+
+// openVersionsFor is OpenVersions for a path on a given account.
+func (a *App) openVersionsFor(acct, remotePath string) {
+	a.versionAcct, a.versionPath = acct, strings.Trim(remotePath, "/")
 	if a.versionsWin != nil {
 		bringToFront(a.versionsWin)
 		a.emit("versions:target")
@@ -4318,14 +4301,15 @@ func (a *App) VersionTarget() string { return a.versionPath }
 
 // VersionList returns the version history of the version-window's target file.
 func (a *App) VersionList() []VersionDTO {
-	if a.eng == nil || a.versionPath == "" {
+	eng, _ := a.acctEngine(a.versionAcct)
+	if eng == nil || a.versionPath == "" {
 		return nil
 	}
-	ent, ok, err := a.eng.StatRemote(a.ctx, a.versionPath)
+	ent, ok, err := eng.StatRemote(a.ctx, a.versionPath)
 	if err != nil || !ok || ent.FileID == "" {
 		return nil
 	}
-	vs, err := a.eng.Versions(a.ctx, ent.FileID)
+	vs, err := eng.Versions(a.ctx, ent.FileID)
 	if err != nil {
 		slog.Warn("list versions failed", "path", a.versionPath, "err", err)
 		return nil
@@ -4339,10 +4323,11 @@ func (a *App) VersionList() []VersionDTO {
 
 // RestoreVersion makes a stored version current. Returns "" on success.
 func (a *App) RestoreVersion(href string) string {
-	if a.eng == nil {
+	eng, _ := a.acctEngine(a.versionAcct)
+	if eng == nil {
 		return "not signed in"
 	}
-	if err := a.eng.RestoreVersion(a.ctx, href); err != nil {
+	if err := eng.RestoreVersion(a.ctx, href); err != nil {
 		return err.Error()
 	}
 	notify.Toast("Version restored", filepath.Base(a.versionPath)+" was rolled back", "")
@@ -4509,55 +4494,9 @@ func (a *App) onSecondInstance(args []string) {
 		go a.openAppWindow(id) // not InvokeAsync — the app-list fetch mustn't block the UI thread
 		return
 	}
-	if p := argValue(args, "--share"); p != "" {
-		application.InvokeAsync(func() { a.shareLocalPath(p) })
-		return
+	if verb, p := menuRequest(args); p != "" {
+		application.InvokeAsync(func() { a.runMenuVerb(verb, p) })
 	}
-	if p := argValue(args, "--versions"); p != "" {
-		application.InvokeAsync(func() { a.versionsLocalPath(p) })
-		return
-	}
-	if p := argValue(args, "--keep"); p != "" {
-		application.InvokeAsync(func() { a.keepLocalPath(p) })
-		return
-	}
-	if p := argValue(args, "--free"); p != "" {
-		application.InvokeAsync(func() { a.freeLocalPath(p) })
-		return
-	}
-	if p := argValue(args, "--sync-first"); p != "" {
-		application.InvokeAsync(func() { a.syncFirstLocalPath(p) })
-	}
-}
-
-// remotePathForLocal maps a local path to its files-root-relative remote path,
-// checking on-demand mounts first (in on-demand mode there are no live pairs)
-// then live sync pairs. Used by Share / Version history.
-func (a *App) remotePathForLocal(localAbs string) (string, bool) {
-	c := filepath.Clean(localAbs)
-	for dir, m := range a.mounts() {
-		rel, err := filepath.Rel(filepath.Clean(dir), c)
-		if err != nil {
-			continue
-		}
-		rel = filepath.ToSlash(rel)
-		if rel == ".." || strings.HasPrefix(rel, "../") {
-			continue
-		}
-		root := strings.Trim(m.remoteRoot, "/")
-		switch {
-		case rel == ".":
-			return root, true
-		case root == "":
-			return rel, true
-		default:
-			return root + "/" + rel, true
-		}
-	}
-	if a.eng != nil {
-		return a.eng.RemotePathFor(localAbs)
-	}
-	return "", false
 }
 
 // onDemandMountFor returns the mount root containing localAbs, if any.
@@ -4592,10 +4531,6 @@ func (a *App) keepLocalPath(localAbs string) {
 		return
 	}
 	if _, ok := a.onDemandMountFor(localAbs); !ok {
-		if !a.mountsReady() { // mounts not ready yet — queue it
-			a.pendingKeep = localAbs
-			return
-		}
 		a.warnNotOnDemand(localAbs)
 		return
 	}
@@ -4615,10 +4550,6 @@ func (a *App) freeLocalPath(localAbs string) {
 		return
 	}
 	if _, ok := a.onDemandMountFor(localAbs); !ok {
-		if !a.mountsReady() {
-			a.pendingFree = localAbs
-			return
-		}
 		a.warnNotOnDemand(localAbs)
 		return
 	}
@@ -4646,16 +4577,12 @@ func (a *App) dehydrateTree(root string) {
 }
 
 // versionsLocalPath maps a local file to its remote path and opens the version
-// history window. Queued if the engine isn't ready yet.
+// history window.
 func (a *App) versionsLocalPath(localAbs string) {
 	if localAbs == "" {
 		return
 	}
-	if a.eng == nil {
-		a.pendingVersions = localAbs
-		return
-	}
-	remote, ok := a.remotePathForLocal(localAbs)
+	acct, remote, ok := a.remotePathForLocal(localAbs)
 	if !ok {
 		if a.app != nil {
 			a.app.Dialog.Warning().
@@ -4665,20 +4592,16 @@ func (a *App) versionsLocalPath(localAbs string) {
 		}
 		return
 	}
-	a.OpenVersions(remote)
+	a.openVersionsFor(acct, remote)
 }
 
 // shareLocalPath maps a local file/folder to its remote path and opens the
-// share window. If the engine isn't ready yet, the request is queued.
+// share window.
 func (a *App) shareLocalPath(localAbs string) {
 	if localAbs == "" {
 		return
 	}
-	if a.eng == nil {
-		a.pendingShare = localAbs
-		return
-	}
-	remote, ok := a.remotePathForLocal(localAbs)
+	acct, remote, ok := a.remotePathForLocal(localAbs)
 	if !ok {
 		if a.app != nil {
 			a.app.Dialog.Warning().
@@ -4688,7 +4611,7 @@ func (a *App) shareLocalPath(localAbs string) {
 		}
 		return
 	}
-	a.OpenShare(remote)
+	a.openShareFor(acct, remote)
 }
 
 // ShellMenuSupported reports whether the Explorer integration is available.
@@ -4704,7 +4627,9 @@ func (a *App) SetShellMenu(on bool) string {
 	if on {
 		var exe string
 		if exe, err = os.Executable(); err == nil {
-			err = shellmenu.Register(exe)
+			if err = shellmenu.Register(exe); err == nil && a.menu.isOpen() {
+				err = shellmenu.SetFolders(a.syncFolders())
+			}
 		}
 	} else {
 		err = shellmenu.Unregister()

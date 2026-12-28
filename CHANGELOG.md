@@ -29,6 +29,13 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 
 ### Fixed
 
+- Share and Version history in the Explorer menu use the account the file belongs
+  to. With several accounts they used the one shown in the app, and a live folder
+  of another account was said not to be synced.
+- The OtherSync menu in Explorer only shows on files and folders inside a sync
+  folder, and Version history no longer shows on folders.
+- Choosing Always keep on this device or Free up space for several files while
+  OtherSync was closed applies to all of them, not just the last one.
 - OtherSync-Setup.exe installs OtherSync for the person who ran it. On a standard
   Windows account it was installed for the administrator whose password was
   entered, and the Documents folder opened instead of the app (#43).

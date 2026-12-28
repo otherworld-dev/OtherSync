@@ -15,3 +15,6 @@ func Register(string) error { return nil }
 
 // Unregister is a no-op on non-Windows platforms.
 func Unregister() error { return nil }
+
+// SetFolders is a no-op on non-Windows platforms.
+func SetFolders([]string) error { return nil }

@@ -381,7 +381,7 @@ func TestMountAndSecondaryMapsAreSafeToReadWhileWritten(t *testing.T) {
 			_ = a.watcherOf(m)
 		}
 		_ = len(a.secs()) + a.secondaryCount()
-		_ = a.mount("x") != nil || a.secondary("1") != nil || a.mountsReady()
+		_ = a.mount("x") != nil || a.secondary("1") != nil
 	}
 }
 
