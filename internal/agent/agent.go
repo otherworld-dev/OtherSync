@@ -552,6 +552,23 @@ func (e *Engine) StatRemote(ctx context.Context, remotePath string) (transport.E
 	return e.client.Stat(ctx, remotePath)
 }
 
+// FolderSizes returns the size of everything inside each folder directly in
+// remotePath, by path. One listing: the server keeps the totals. A folder it
+// hasn't worked out yet is left out.
+func (e *Engine) FolderSizes(ctx context.Context, remotePath string) (map[string]int64, error) {
+	entries, err := e.client.PacedPropFind(ctx, remotePath, 1)
+	if err != nil {
+		return nil, err
+	}
+	sizes := map[string]int64{}
+	for _, en := range entries {
+		if p := strings.Trim(en.Path, "/"); en.IsDir && en.Size >= 0 && p != strings.Trim(remotePath, "/") {
+			sizes[p] = en.Size
+		}
+	}
+	return sizes, nil
+}
+
 // OpenRange streams up to length bytes starting at offset in a remote file —
 // one bounded GET, however large the range, rather than an open-ended stream
 // that gets abandoned after each caller-sized chunk. A server that sends

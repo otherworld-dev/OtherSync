@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,6 +92,49 @@ func TestRevertFateNoRememberedFolders(t *testing.T) {
 }
 
 // The completion toast must not say folders were restored when there are none.
+func TestUnopenedDownloads(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Cloud")
+	pairs := []config.SyncPair{
+		{LocalDir: filepath.Join(dir, "Work")},
+		{LocalDir: filepath.Join(dir, "Home", "Photos")},
+	}
+	got := unopenedDownloads(dir, []string{"Work/2025", "Work/node_modules", "Home", "Music"},
+		revertFate(dir, []string{"node_modules"}, pairs), pairs)
+	if want := []string{"Work/2025", "Home/Photos"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestUnopenedBytes(t *testing.T) {
+	asked := 0
+	sizes := func(_ context.Context, parent string) (map[string]int64, error) {
+		asked++
+		switch parent {
+		case "":
+			return map[string]int64{"A": 5, "B": 0}, nil
+		case "A/sub":
+			return map[string]int64{"A/sub/x": 7}, nil
+		}
+		return nil, errors.New("offline")
+	}
+	if got := unopenedBytes(context.Background(), []string{"A", "B", "A/sub/x"}, sizes); got != 12 || asked != 2 {
+		t.Errorf("got %d with %d listings, want 12 with 2", got, asked)
+	}
+	for name, folders := range map[string][]string{"one missing": {"A", "gone"}, "listing failed": {"A", "far/x"}} {
+		if got := unopenedBytes(context.Background(), folders, sizes); got != -1 {
+			t.Errorf("%s: got %d, want -1", name, got)
+		}
+	}
+	asked = 0
+	var many []string
+	for i := 0; i <= unopenedListings; i++ {
+		many = append(many, strings.Repeat("d", i+1)+"/x")
+	}
+	if got := unopenedBytes(context.Background(), many, sizes); got != -1 || asked != 0 {
+		t.Errorf("too many folders: got %d with %d listings, want -1 with none", got, asked)
+	}
+}
+
 func TestRevertDoneToast(t *testing.T) {
 	if got := revertDoneToast(1234, 2); !strings.Contains(got, "1,234 converted in place") || !strings.Contains(got, "sync folders restored") {
 		t.Errorf("with folders: %q", got)

@@ -17,7 +17,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"path"
 	"path/filepath"
+	"time"
 
 	"github.com/otherworld-dev/othersync/internal/agent"
 	"github.com/otherworld-dev/othersync/internal/brand"
@@ -33,6 +35,8 @@ type revertSummary struct {
 	Ignored       int    `json:"ignored"`       // deleted; ignored by live sync, so stays on the server only
 	Unsynced      int    `json:"unsynced"`      // deleted; no sync folder covers it, so stays on the server only
 	DownloadBytes int64  `json:"downloadBytes"` // cost of the re-download
+	Unopened      int    `json:"unopened"`      // folders never opened here, so not in the counts above, that live sync downloads
+	UnopenedBytes int64  `json:"unopenedBytes"` // at most this much is in them; -1 = not known
 	Folders       int    `json:"folders"`       // sync folders the switch restores; 0 = nothing syncs afterwards
 	Dir           string `json:"dir"`
 	Error         string `json:"error,omitempty"`
@@ -79,6 +83,71 @@ func revertStubFate(eng *agent.Engine, dir string) func(rel string) vfs.StubFate
 	return revertFate(dir, global, eng.RememberedPairs())
 }
 
+// unopenedDownloads picks the never-opened folders live sync will download after
+// the switch, each named by what syncs: the folder, or the sync folders inside
+// it when only those do.
+func unopenedDownloads(dir string, unopened []string, fate func(string) vfs.StubFate, remembered []config.SyncPair) []string {
+	var out []string
+	for _, rel := range unopened {
+		switch fate(rel) {
+		case vfs.StubDownloads:
+			out = append(out, rel)
+		case vfs.StubUnsynced:
+			for _, p := range remembered {
+				if !pathWithin(p.LocalDir, filepath.Join(dir, filepath.FromSlash(rel))) {
+					continue
+				}
+				if r, err := filepath.Rel(dir, p.LocalDir); err == nil {
+					out = append(out, filepath.ToSlash(r))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Limits for asking the server how big the never-opened folders are. The
+// question waits for it, and the server mustn't be swamped to answer it.
+const (
+	unopenedListings = 20
+	unopenedWait     = 8 * time.Second
+)
+
+// unopenedBytes adds up what the server says is in folders, listing each parent
+// once. -1 when it can't say for all of them: part of the total would read as
+// all of it.
+func unopenedBytes(ctx context.Context, folders []string, sizes func(ctx context.Context, parent string) (map[string]int64, error)) int64 {
+	byParent := map[string][]string{}
+	for _, f := range folders {
+		p := path.Dir(f)
+		if p == "." {
+			p = ""
+		}
+		byParent[p] = append(byParent[p], f)
+	}
+	if len(byParent) > unopenedListings {
+		return -1
+	}
+	ctx, cancel := context.WithTimeout(ctx, unopenedWait)
+	defer cancel()
+	var total int64
+	for parent, fs := range byParent {
+		got, err := sizes(ctx, parent)
+		if err != nil {
+			slog.Warn("could not get the size of folders not opened yet", "err", err)
+			return -1
+		}
+		for _, f := range fs {
+			size, ok := got[f]
+			if !ok {
+				return -1
+			}
+			total += size
+		}
+	}
+	return total
+}
+
 // revertDoneToast is the completion toast. It only says the sync folders came
 // back when there are some: after a "Start fresh" there are none, and nothing
 // syncs until the user adds one (Deck #948).
@@ -96,8 +165,9 @@ func revertError(msg string) string {
 	return string(b)
 }
 
-// scanRevert classifies an account's mounted placeholders. Local-only and
-// read-only, so it is instant even on huge trees.
+// scanRevert classifies an account's mounted placeholders. Read-only, and
+// instant even on huge trees; only the size of folders nobody has opened yet
+// comes from the server.
 func (a *App) scanRevert(acct string) string {
 	eng, err := a.acctEngine(acct)
 	if err != nil {
@@ -113,21 +183,30 @@ func (a *App) scanRevert(acct string) string {
 		return revertError(msg)
 	}
 	defer a.endJob(job)
-	plan, err := vfs.ScanRevert(dir, revertStubFate(eng, dir))
+	fate := revertStubFate(eng, dir)
+	plan, err := vfs.ScanRevert(dir, fate)
 	if err != nil {
 		slog.Warn("revert scan", "dir", dir, "err", err)
 		return revertError("Couldn't read the folder: " + err.Error())
 	}
-	folders := len(eng.RememberedPairs())
+	remembered := eng.RememberedPairs()
+	folders := len(remembered)
+	var unopened []string
+	for _, rel := range unopenedDownloads(dir, plan.Unopened, fate, remembered) {
+		unopened = append(unopened, joinRemote(m.remoteRoot, rel))
+	}
+	size := unopenedBytes(a.ctx, unopened, eng.FolderSizes)
 	slog.Info("revert scan", "hydrated", len(plan.Hydrated), "dehydrated", len(plan.Dehydrated),
 		"ignored", len(plan.Ignored), "unsynced", len(plan.Unsynced),
-		"downloadBytes", plan.DownloadBytes, "folders", folders, "dir", dir)
+		"downloadBytes", plan.DownloadBytes, "unopened", len(unopened), "unopenedBytes", size, "folders", folders, "dir", dir)
 	b, _ := json.Marshal(revertSummary{
 		Hydrated:      len(plan.Hydrated),
 		Dehydrated:    len(plan.Dehydrated),
 		Ignored:       len(plan.Ignored),
 		Unsynced:      len(plan.Unsynced),
 		DownloadBytes: plan.DownloadBytes,
+		Unopened:      len(unopened),
+		UnopenedBytes: size,
 		Folders:       folders,
 		Dir:           dir,
 	})

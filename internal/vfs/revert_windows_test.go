@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -92,6 +93,29 @@ func TestScanRevertClassifies(t *testing.T) {
 	}
 	if plan.DownloadBytes != 9 {
 		t.Errorf("DownloadBytes = %d, want 9 (the stub's logical size)", plan.DownloadBytes)
+	}
+}
+
+// A folder nobody has opened is empty on disk, so its files can't be counted.
+// It is listed on its own, and never as something left to convert.
+func TestScanRevertListsUnopenedFolders(t *testing.T) {
+	dir := adoptTree(t, "opened/a.txt:4:0")
+	if err := os.MkdirAll(filepath.Join(dir, "opened", "lazy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakePlaceholders(t, nil, nil)
+	orig := cfDirPopulated
+	cfDirPopulated = func(p string) (bool, error) { return filepath.Base(p) != "lazy", nil }
+	t.Cleanup(func() { cfDirPopulated = orig })
+	plan, err := ScanRevert(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(plan.Unopened, []string{"opened/lazy"}) {
+		t.Errorf("Unopened = %v, want [opened/lazy]", plan.Unopened)
+	}
+	if plan.Total() != 0 || len(plan.Left()) != 0 {
+		t.Errorf("an unopened folder counts as work: %+v", plan)
 	}
 }
 

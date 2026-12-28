@@ -20,6 +20,7 @@ export type AdoptSummary = {
 export type RevertSummary = {
   hydrated: number; dehydrated: number; ignored: number; unsynced: number;
   downloadBytes: number; folders: number; dir: string; error?: string;
+  unopened: number; unopenedBytes: number; // folders never opened here; -1 = size not known
 };
 
 export type ScanResult<T> =
@@ -43,7 +44,7 @@ function result<T>(raw: string, counts: (s: any) => number[]): ScanResult<T> {
 export const adoptResult = (raw: string) =>
   result<AdoptSummary>(raw, (s) => [s.keep, s.conflict, s.upload, s.replace]);
 export const revertResult = (raw: string) =>
-  result<RevertSummary>(raw, (s) => [s.hydrated, s.dehydrated, s.ignored, s.unsynced]);
+  result<RevertSummary>(raw, (s) => [s.hydrated, s.dehydrated, s.ignored, s.unsynced, s.unopened]);
 
 // "Start fresh": switch without keeping the local files.
 export type Fresh = { target: Mode; dir: string; total: number; localOnly: number; changed: number };

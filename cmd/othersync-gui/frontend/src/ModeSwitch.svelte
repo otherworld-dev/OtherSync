@@ -187,6 +187,7 @@
       <ul class="hint">
         {#if revert.hydrated}<li><b>{n(revert.hydrated)}</b> {revert.hydrated === 1 ? "is" : "are"} on this PC: converted back instantly, nothing transferred.</li>{/if}
         {#if revert.dehydrated}<li><b>{n(revert.dehydrated)}</b> {revert.dehydrated === 1 ? "is" : "are"} online-only. {revert.dehydrated === 1 ? "It'll" : "They'll"} download through normal syncing after the switch ({fmtBytes(revert.downloadBytes)}).</li>{/if}
+        {#if revert.unopened}<li><b>{n(revert.unopened)}</b> {revert.unopened === 1 ? "folder" : "folders"} you haven't opened yet will download as well ({revert.unopenedBytes < 0 ? "size not known" : "up to " + fmtBytes(revert.unopenedBytes)}).</li>{/if}
         {#if revert.ignored}<li><b>{n(revert.ignored)}</b> {revert.ignored === 1 ? "is" : "are"} online-only in folders that normal syncing skips (your exclusions, such as node_modules). {revert.ignored === 1 ? "It stays" : "They stay"} on the server and won't download.</li>{/if}
         {#if revert.unsynced}<li><b>{n(revert.unsynced)}</b> {revert.unsynced === 1 ? "is" : "are"} online-only and no sync folder covers {revert.unsynced === 1 ? "it, so it" : "them, so they"} won't download. {revert.unsynced === 1 ? "It stays" : "They stay"} on the server.</li>{/if}
       </ul>
