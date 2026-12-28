@@ -29,6 +29,9 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 
 ### Fixed
 
+- OtherSync-Setup.exe installs OtherSync for the person who ran it. On a standard
+  Windows account it was installed for the administrator whose password was
+  entered, and the Documents folder opened instead of the app (#43).
 - Accounts that sign in with an email address sync again on Nextcloud 35.0.4,
   which no longer accepts the email address in file paths (#41).
 - Files locked by an account that signs in with an email address no longer show
