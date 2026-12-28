@@ -31,6 +31,7 @@ type modeRig struct {
 	changed   bool
 	heldBusy  map[string]string // step -> why the account's folder was held while it ran
 	clearErr  error
+	otherApp  string // the sync app that has every folder
 	stopHangs bool
 	rooted    map[string]bool             // the roots Windows has registered
 	convert   func(context.Context) error // turning what is left in one back
@@ -60,6 +61,7 @@ func newModeRig(t *testing.T) *modeRig {
 	}
 	r.steps = modeSteps{
 		supported: func() bool { return true },
+		otherApp:  func(string) string { return r.otherApp },
 		stopFolders: func(e *agent.Engine) bool {
 			note("stopFolders", e.Account.ID)
 			return !r.stopHangs
@@ -454,6 +456,36 @@ func TestActiveAccountFoldersCountsBothWhenTheModeIsUnknown(t *testing.T) {
 	got := activeAccountFolders(r.d, st, "a", func(string) (string, error) { return "", errors.New("locked") })
 	if len(got) != 2 {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// A folder another sync app is connected to is refused before anything changes:
+// going ahead left the account on virtual files with nothing mounted, and could
+// take the folder's registration from the other app.
+func TestSwitchRefusesAnotherAppsFolder(t *testing.T) {
+	for _, cmd := range []string{"ondemand", "ondemand-fresh"} {
+		r := newModeRig(t)
+		dir := filepath.Join(r.home, "bob")
+		r.use(t, "b", "live", dir)
+		r.otherApp = "Some Drive"
+		if msg := r.SetSyncMode("acct:b\n" + cmd); !strings.Contains(msg, "Some Drive") {
+			t.Fatalf("%s: message %q", cmd, msg)
+		}
+		if len(r.calls) != 0 {
+			t.Errorf("%s: steps taken all the same: %v", cmd, r.calls)
+		}
+		if s, pairs := r.folderState(t, "b"); s.SyncMode != "live" || len(pairs) != 1 {
+			t.Errorf("%s: account changed: %+v %v", cmd, s, pairs)
+		}
+		// Leaving virtual files needs nothing from the folder's owner.
+		r.otherApp = ""
+		if msg := r.SetSyncMode("acct:b\nondemand"); msg != "" {
+			t.Fatal(msg)
+		}
+		r.otherApp = "Some Drive"
+		if msg := r.SetSyncMode("acct:b\nlive"); msg != "" {
+			t.Errorf("going live refused: %s", msg)
+		}
 	}
 }
 

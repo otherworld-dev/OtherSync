@@ -161,3 +161,11 @@ func SweepSettlePins(string, time.Duration) int { return 0 }
 func PlaceholderIdentity(string) ([]byte, error) {
 	return nil, errors.New("on-demand files are Windows-only")
 }
+
+// OtherApp is always "" on non-Windows platforms.
+func OtherApp(string) string { return "" }
+
+// OtherAppError is never returned on non-Windows platforms.
+type OtherAppError struct{ Name string }
+
+func (e *OtherAppError) Error() string { return e.Name }

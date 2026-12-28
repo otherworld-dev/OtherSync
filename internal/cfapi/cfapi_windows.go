@@ -229,6 +229,9 @@ var testRootPolicyOverride *struct {
 }
 
 func registerRoot(path string, hydration, population uint16) error {
+	if name := OtherApp(path); name != "" {
+		return &OtherAppError{Name: name}
+	}
 	pathW, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err

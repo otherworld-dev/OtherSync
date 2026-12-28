@@ -1670,6 +1670,10 @@ func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *e
 	// way to cancel it (Deck #701).
 	connKey, err := cfapi.MountStream(localDir, sidebarLabelFor(eng.Account), exe, hydrate, list)
 	if err != nil {
+		var other *cfapi.OtherAppError
+		if errors.As(err, &other) {
+			a.refuseMount(eng.Account.ID, otherAppMessage(other.Name)) // shown on its page
+		}
 		return err
 	}
 	slog.Info("cloud sync root connected", "dir", localDir)

@@ -64,6 +64,10 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - An account that isn't syncing because another account uses its folder says so on
   its page and in the flyout. It used to say "Up to date". With virtual files it
   also starts syncing as soon as the folder is free, rather than at the next start.
+- Switching to virtual files in a folder another sync app is running on (OneDrive or
+  the official Nextcloud client, for example) is refused before anything changes, and
+  the message names the app. It used to leave the account not syncing, and on some
+  versions of Windows it took the folder over from the other app.
 - Virtual files: opening a folder no longer leads to the same request to the server
   being repeated several times a second when Windows asks for it in capitals.
 - When a file here and a folder on the server had the same name, the folder could be
