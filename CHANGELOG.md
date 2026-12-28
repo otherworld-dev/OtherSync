@@ -36,6 +36,9 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - Nextcloud app shortcuts now appear in the Start menu on Windows 10 and on
   Microsoft Store installs. Ones made with an earlier version turn up after the
   next start.
+- A switch to live files that is stopped part way, because another account needs
+  signing in again for example, now says so rather than going back to virtual
+  files without a word.
 - Signing out an account while switching to another one no longer changes which
   account opens at the next start.
 - Updating from inside the app works when the Windows user name has an accent or

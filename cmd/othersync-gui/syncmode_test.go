@@ -1160,6 +1160,31 @@ func TestJobTakenOver(t *testing.T) {
 	}
 }
 
+// A switch to live files that something else stopped is news; the user's own
+// Cancel and closing the app are not.
+func TestStoppedSwitchIsNewsUnlessAskedFor(t *testing.T) {
+	r := newModeRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	job, _ := r.beginJob("a", jobRevert, cancel, false)
+	r.SetSyncMode("acct:b\nrevert-cancel")
+	if ctx.Err() != nil || !r.stopIsNews(job) {
+		t.Fatal("b's cancel counted as a's")
+	}
+	cancel() // the folder was unmounted
+	if !r.stopIsNews(job) {
+		t.Error("stopped by something else: the user isn't told")
+	}
+	r.closing.Store(true)
+	if r.stopIsNews(job) {
+		t.Error("told while the app is closing")
+	}
+	r.closing.Store(false)
+	r.SetSyncMode("acct:a\nrevert-cancel")
+	if r.stopIsNews(job) {
+		t.Error("told about their own cancel")
+	}
+}
+
 // A plan is for the account and folder it was made for, once.
 func TestAdoptNeedsItsOwnPlan(t *testing.T) {
 	r := newModeRig(t)
