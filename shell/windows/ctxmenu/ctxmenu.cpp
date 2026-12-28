@@ -123,6 +123,36 @@ static std::string PipeAsk(HANDLE h, const std::string& req, DWORD ms) {
     return nl == std::string::npos ? std::string() : reply.substr(0, nl);
 }
 
+static bool ProcessUserSid(HANDLE proc, BYTE* out, DWORD outLen) {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(proc, TOKEN_QUERY, &tok)) return false;
+    alignas(TOKEN_USER) BYTE buf[256];
+    DWORD n = 0;
+    bool ok = GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &n) &&
+              CopySid(outLen, (PSID)out, ((TOKEN_USER*)buf)->User.Sid);
+    CloseHandle(tok);
+    return ok;
+}
+
+// Whether the pipe's server runs as the same Windows user as us. Another user
+// on the PC who created the pipe first would otherwise be told which files are
+// right-clicked, and could hide the menu. Same check as thumbnail.inc.cpp.
+static bool PipeServerIsSameUser(HANDLE pipe) {
+    ULONG pid = 0;
+    if (!GetNamedPipeServerProcessId(pipe, &pid)) return false;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return false;
+    BYTE server[SECURITY_MAX_SID_SIZE], self[SECURITY_MAX_SID_SIZE];
+    bool ok = ProcessUserSid(proc, server, sizeof(server)) &&
+              ProcessUserSid(GetCurrentProcess(), self, sizeof(self)) &&
+              EqualSid((PSID)server, (PSID)self);
+    CloseHandle(proc);
+    return ok;
+}
+
+// SECURITY_IDENTIFICATION: the server may see who we are, not act as us.
+static const DWORD kPipeFlags = FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
+
 #ifndef STATUS_PIPE // a test build can point this at a stand-in
 #define STATUS_PIPE L"\\\\.\\pipe\\Nimbo-overlay"
 #endif
@@ -133,10 +163,14 @@ static const wchar_t* kPipe = STATUS_PIPE;
 // the app closed, busy or older than the question the menu is shown, as the
 // entries can still start the app.
 static bool OutsideSyncFolders(const wchar_t* path) {
-    HANDLE h = CreateFileW(kPipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    HANDLE h = CreateFileW(kPipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, kPipeFlags, nullptr);
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(kPipe, 100))
-        h = CreateFileW(kPipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        h = CreateFileW(kPipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, kPipeFlags, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
+    if (!PipeServerIsSameUser(h)) {
+        CloseHandle(h);
+        return false;
+    }
 
     std::string reply;
     int n = WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0, nullptr, nullptr);
