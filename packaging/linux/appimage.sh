@@ -12,8 +12,9 @@ cd "$ROOT"
 [ "$(uname -m)" = x86_64 ] || { echo "only x86_64 is set up here" >&2; exit 1; }
 
 # Pinned, from the projects' own release pages. Both are MIT; the runtime, which
-# ends up in the AppImage, also has libfuse (LGPL-2.1), squashfuse, zstd, zlib
-# and musl linked in.
+# ends up in the AppImage, also has libfuse (LGPL-2.1), squashfuse, zstd, zlib,
+# mimalloc and musl linked in. After changing the runtime, check its
+# scripts/common/install-dependencies.sh and update tools/notices/texts.
 TOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
 TOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
@@ -42,7 +43,7 @@ GUI_TAGS=gtk3 APP_VERSION="${APP_VERSION:-v$VERSION.0}" packaging/linux/build.sh
 rm -rf "$APPDIR"
 KEEP_EXEC=1 packaging/linux/install.sh "$APPDIR/usr"
 install -Dm755 bin/othersync "$APPDIR/usr/bin/othersync"
-install -Dm644 LICENSE "$APPDIR/usr/share/doc/othersync/LICENSE"
+install -Dm644 packaging/linux/appimage-notices.txt "$APPDIR/usr/share/doc/othersync/appimage-notices.txt"
 install -m755 packaging/linux/AppRun "$APPDIR/AppRun"
 cp "$APPDIR/usr/share/applications/nimbo-gui.desktop" "$APPDIR/"
 cp "$APPDIR/usr/share/icons/hicolor/256x256/apps/othersync.png" "$APPDIR/othersync.png"

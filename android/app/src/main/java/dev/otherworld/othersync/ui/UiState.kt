@@ -47,6 +47,8 @@ enum class Route {
     SETTINGS,
     /** Support OtherSync: tiers, one-off thanks, and the build's way of paying. */
     SUPPORT,
+    /** The licences of the open source software in the app; opened from Settings. */
+    LICENCES,
     /** Starred files and folders. */
     FAVORITES,
     /** What the user shared out, and what was shared with them. */

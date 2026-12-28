@@ -10,6 +10,8 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - Thumbnails in on-demand folders: pictures and other files show their thumbnail
   in Explorer, and an online-only file uses the server's preview so it isn't
   downloaded just to draw it (#42).
+- The licences of the open source software OtherSync is built with, under
+  Settings → About → Open source licences.
 
 ### Changed
 

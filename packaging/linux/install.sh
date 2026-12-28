@@ -16,6 +16,9 @@ for size in 16 24 32 48 256; do
   install -Dm644 "$ROOT/packaging/msix/Assets/Square44x44Logo.targetsize-$size.png" \
     "$PREFIX/share/icons/hicolor/${size}x${size}/apps/othersync.png"
 done
+for doc in LICENSE cmd/othersync-gui/frontend/public/third-party-notices.txt; do
+  install -Dm644 "$ROOT/$doc" "$PREFIX/share/doc/othersync/$(basename "$doc")"
+done
 desktop="$PREFIX/share/applications/nimbo-gui.desktop"
 install -Dm644 "$ROOT/packaging/linux/nimbo-gui.desktop" "$desktop"
 # The prefix's bin may not be in the desktop's PATH, so name the file in full.
