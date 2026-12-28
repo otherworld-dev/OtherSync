@@ -15,7 +15,7 @@ import (
 
 // Explorer's "Sync this first" (Deck #702, stage 3). The menu entry runs
 // `nimbo-gui --sync-first <path>`, which reaches the running app the way the
-// other entries do (onSecondInstance, or pendingSyncFirst when the menu
+// other entries do (onSecondInstance, or the menuQueue when the menu
 // started the app). The path is then handed to whatever syncs it:
 //
 //   - an on-demand folder's watcher (vfs.Watcher.SyncFirst), or
@@ -109,10 +109,6 @@ func (a *App) syncFirstLocalPath(localAbs string) {
 	if localAbs == "" {
 		return
 	}
-	if a.eng == nil {
-		a.queueSyncFirst(localAbs) // the menu started the app: start() hands it back
-		return
-	}
 	localAbs = filepath.Clean(localAbs)
 	var mount func(string) vfs.SyncFirstResult
 	dir, mounted := a.onDemandMountFor(localAbs)
@@ -172,27 +168,4 @@ func (a *App) syncFirstMaySay(title string, now time.Time) bool {
 	}
 	a.syncFirstSaid[title] = now
 	return true
-}
-
-// pendingSyncFirstMax bounds the requests kept while there is no engine.
-const pendingSyncFirstMax = 256
-
-// queueSyncFirst keeps a request until the engine is up. Unlike the other
-// entries' single pending path this is a list: a selection of several files
-// arrives as several requests.
-func (a *App) queueSyncFirst(localAbs string) {
-	a.syncFirstMu.Lock()
-	defer a.syncFirstMu.Unlock()
-	if len(a.pendingSyncFirst) < pendingSyncFirstMax {
-		a.pendingSyncFirst = append(a.pendingSyncFirst, localAbs)
-	}
-}
-
-// takePendingSyncFirst returns the queued requests and forgets them.
-func (a *App) takePendingSyncFirst() []string {
-	a.syncFirstMu.Lock()
-	defer a.syncFirstMu.Unlock()
-	out := a.pendingSyncFirst
-	a.pendingSyncFirst = nil
-	return out
 }

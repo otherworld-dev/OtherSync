@@ -177,22 +177,10 @@ func main() {
 		}
 	}
 
-	// A share / version-history request at launch (Explorer menu with no instance
-	// yet running) is queued and handled once the engine is up.
-	if p := argValue(os.Args, "--share"); p != "" {
-		svc.pendingShare = p
-	}
-	if p := argValue(os.Args, "--versions"); p != "" {
-		svc.pendingVersions = p
-	}
-	if p := argValue(os.Args, "--keep"); p != "" {
-		svc.pendingKeep = p
-	}
-	if p := argValue(os.Args, "--free"); p != "" {
-		svc.pendingFree = p
-	}
-	if p := argValue(os.Args, "--sync-first"); p != "" {
-		svc.queueSyncFirst(p)
+	// An Explorer menu request that launched the app waits until the accounts
+	// are running.
+	if verb, p := menuRequest(os.Args); p != "" {
+		svc.runMenuVerb(verb, p)
 	}
 	if p := argValue(os.Args, "--app"); p != "" {
 		svc.pendingApp = p // a Start-menu app shortcut launched us

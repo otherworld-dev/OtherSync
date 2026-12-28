@@ -132,3 +132,46 @@ func TestRegisterReplacesAnOlderMenu(t *testing.T) {
 		}
 	}
 }
+
+// The menu is limited to the sync folders, and goes back to everything when
+// there are none. The condition's exact form matters: Explorer was seen to
+// match the folder, everything under it, and not a sibling like "Sync2".
+func TestSetFolders(t *testing.T) {
+	scratchRoots(t)
+	if err := SetFolders([]string{`C:\Sync`}); err != nil {
+		t.Fatal(err) // off: nothing to limit, nothing created
+	}
+	if Enabled() {
+		t.Fatal("SetFolders turned the menu on")
+	}
+	if err := Register(`C:\new.exe`); err != nil {
+		t.Fatal(err)
+	}
+	read := func(root string) (string, error) {
+		k, err := registry.OpenKey(registry.CURRENT_USER, root, registry.QUERY_VALUE)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer k.Close()
+		v, _, err := k.GetStringValue("AppliesTo")
+		return v, err
+	}
+	if err := SetFolders([]string{`C:\Sync`, `D:\My Files\`}); err != nil {
+		t.Fatal(err)
+	}
+	const p = `System.ItemPathDisplay:`
+	want := p + `="C:\Sync" OR ` + p + `~<"C:\Sync\" OR ` + p + `="D:\My Files" OR ` + p + `~<"D:\My Files\"`
+	for _, root := range []string{fileRoot, dirRoot} {
+		if got, err := read(root); err != nil || got != want {
+			t.Errorf("%s: AppliesTo = %q, %v\nwant %q", root, got, err, want)
+		}
+	}
+	for range 2 { // twice: clearing what is already clear is fine
+		if err := SetFolders(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := read(fileRoot); err != registry.ErrNotExist {
+		t.Errorf("AppliesTo = %q, %v after clearing", got, err)
+	}
+}

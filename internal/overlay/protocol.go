@@ -16,11 +16,15 @@ import (
 //	RETRIEVE_THUMBNAIL:<px>:<absolute-path>\n   (request)
 //	THUMBNAIL:<n>\n<n bytes of image data>      (reply; n = 0 means "none")
 //
+//	IS_INSIDE:<absolute-path>\n                 (request)
+//	INSIDE:YES\n | INSIDE:NO\n                  (reply; is it in a sync folder)
+//
 // The thumbnail reply carries the image exactly as the server sent it (PNG or
 // JPEG); the extension decodes it with WIC.
 const (
 	statusPrefix    = "RETRIEVE_FILE_STATUS:"
 	thumbnailPrefix = "RETRIEVE_THUMBNAIL:"
+	insidePrefix    = "IS_INSIDE:"
 )
 
 // Thumbnail size limits. Explorer asks for up to 2560 px on very large icon
@@ -41,6 +45,10 @@ type Handlers struct {
 	// Thumbnail returns image bytes (PNG/JPEG) for an absolute path at most px
 	// pixels per side, or nil when there is none. Nil means "not supported".
 	Thumbnail func(path string, px int) []byte
+	// Inside reports whether an absolute path is in a folder the app syncs, so
+	// the Explorer menu can stay off everything else. Nil answers yes: the
+	// menu is then shown everywhere, as it is when the app isn't running.
+	Inside func(path string) bool
 }
 
 // Handle serves requests on one connection until it is closed or fails.
@@ -75,6 +83,14 @@ func Handle(conn io.ReadWriter, h Handlers) {
 				return
 			}
 			if _, err := w.Write(img); err != nil {
+				return
+			}
+		case strings.HasPrefix(line, insidePrefix):
+			reply := "INSIDE:YES\n"
+			if h.Inside != nil && !h.Inside(line[len(insidePrefix):]) {
+				reply = "INSIDE:NO\n"
+			}
+			if _, err := w.WriteString(reply); err != nil {
 				return
 			}
 		default:

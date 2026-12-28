@@ -85,6 +85,102 @@ static const Leaf kLeaves[] = {
 };
 static const int kLeafCount = 5;
 static const int KIND_ROOT = -1;
+static const int KIND_VERSIONS = 1; // kLeaves index: files only, folders have none
+
+// --- Is it in a sync folder? --------------------------------------------------
+
+// Finishes one overlapped read or write by the deadline, or cancels it: this
+// runs while Explorer builds its menu, so a stuck app must not hold the menu
+// up. Returns the bytes moved, 0 on failure.
+static DWORD PipeFinish(HANDLE h, OVERLAPPED* ov, BOOL started, ULONGLONG deadline) {
+    if (!started && GetLastError() != ERROR_IO_PENDING) return 0;
+    ULONGLONG now = GetTickCount64();
+    if (WaitForSingleObject(ov->hEvent, deadline > now ? (DWORD)(deadline - now) : 0) != WAIT_OBJECT_0)
+        CancelIoEx(h, ov);
+    DWORD n = 0;
+    return GetOverlappedResult(h, ov, &n, TRUE) ? n : 0; // waits out the cancel, so ov and the buffer are free
+}
+
+// Sends req and returns the one-line reply without its newline, or "".
+static std::string PipeAsk(HANDLE h, const std::string& req, DWORD ms) {
+    ULONGLONG deadline = GetTickCount64() + ms;
+    OVERLAPPED ov = {};
+    ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ov.hEvent) return std::string();
+    std::string reply;
+    BOOL ok = WriteFile(h, req.data(), (DWORD)req.size(), nullptr, &ov);
+    if (PipeFinish(h, &ov, ok, deadline) == req.size()) {
+        char buf[64];
+        while (reply.size() < sizeof(buf) && reply.find('\n') == std::string::npos) {
+            ok = ReadFile(h, buf, sizeof(buf), nullptr, &ov); // resets the event
+            DWORD n = PipeFinish(h, &ov, ok, deadline);
+            if (n == 0) break;
+            reply.append(buf, n);
+        }
+    }
+    CloseHandle(ov.hEvent);
+    size_t nl = reply.find('\n');
+    return nl == std::string::npos ? std::string() : reply.substr(0, nl);
+}
+
+#ifndef STATUS_PIPE // a test build can point this at a stand-in
+#define STATUS_PIPE L"\\\\.\\pipe\\Nimbo-overlay"
+#endif
+static const wchar_t* kPipe = STATUS_PIPE;
+
+// Asks the app over its status pipe whether the path is in a sync folder
+// (IS_INSIDE, internal/overlay/protocol.go). Only a clear "no" counts: with
+// the app closed, busy or older than the question the menu is shown, as the
+// entries can still start the app.
+static bool OutsideSyncFolders(const wchar_t* path) {
+    HANDLE h = CreateFileW(kPipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(kPipe, 100))
+        h = CreateFileW(kPipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+
+    std::string reply;
+    int n = WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0, nullptr, nullptr);
+    if (n > 1) {
+        std::string req(n, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, path, -1, &req[0], n, nullptr, nullptr);
+        req[n - 1] = '\n';
+        req.insert(0, "IS_INSIDE:");
+        reply = PipeAsk(h, req, 250);
+    }
+    CloseHandle(h);
+    return reply == "INSIDE:NO";
+}
+
+// A selection comes from one Explorer window, so its first item speaks for it.
+static bool SelectionOutside(IShellItemArray* items) {
+    IShellItem* it = nullptr;
+    if (!items || FAILED(items->GetItemAt(0, &it)) || !it) return false;
+    PWSTR path = nullptr;
+    bool outside = false;
+    if (SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+        outside = OutsideSyncFolders(path);
+        CoTaskMemFree(path);
+    }
+    it->Release();
+    return outside;
+}
+
+// Whether the selection holds a real folder. A zip file is a "folder" to
+// Explorer too, but one with a stream.
+static bool SelectionHasFolder(IShellItemArray* items) {
+    DWORD count = 0;
+    if (!items || FAILED(items->GetCount(&count))) return false;
+    if (count > 100) count = 100; // no menu is worth walking thousands of items for
+    for (DWORD i = 0; i < count; ++i) {
+        IShellItem* it = nullptr;
+        if (FAILED(items->GetItemAt(i, &it)) || !it) continue;
+        SFGAOF attrs = 0;
+        HRESULT hr = it->GetAttributes(SFGAO_FOLDER | SFGAO_STREAM, &attrs);
+        it->Release();
+        if (SUCCEEDED(hr) && (attrs & SFGAO_FOLDER) && !(attrs & SFGAO_STREAM)) return true;
+    }
+    return false;
+}
 
 // Full path to the packaged GUI exe (sits next to this DLL in the package).
 static std::wstring ExePath() {
@@ -192,8 +288,10 @@ public:
         *pguidCommandName = GUID_NULL;
         return E_NOTIMPL;
     }
-    HRESULT STDMETHODCALLTYPE GetState(IShellItemArray*, BOOL, EXPCMDSTATE* pCmdState) override {
-        *pCmdState = ECS_ENABLED;
+    HRESULT STDMETHODCALLTYPE GetState(IShellItemArray* items, BOOL, EXPCMDSTATE* pCmdState) override {
+        bool hide = (m_kind == KIND_ROOT && SelectionOutside(items)) ||
+                    (m_kind == KIND_VERSIONS && SelectionHasFolder(items));
+        *pCmdState = hide ? ECS_HIDDEN : ECS_ENABLED;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetFlags(EXPCMDFLAGS* pFlags) override {

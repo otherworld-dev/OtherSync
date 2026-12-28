@@ -10,6 +10,8 @@
 package shellmenu
 
 import (
+	"strings"
+
 	"github.com/otherworld-dev/othersync/internal/brand"
 	"golang.org/x/sys/windows/registry"
 )
@@ -134,4 +136,46 @@ func deleteTree(path string) {
 		}
 	}
 	_ = registry.DeleteKey(registry.CURRENT_USER, path)
+}
+
+// SetFolders limits the menu to files and folders inside dirs, or puts it back
+// on everything when there are none. Does nothing while the menu is off.
+func SetFolders(dirs []string) error {
+	cond := appliesTo(dirs)
+	for _, root := range []string{fileRoot, dirRoot} {
+		k, err := registry.OpenKey(registry.CURRENT_USER, root, registry.SET_VALUE)
+		if err == registry.ErrNotExist {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if cond == "" {
+			err = k.DeleteValue("AppliesTo")
+			if err == registry.ErrNotExist {
+				err = nil
+			}
+		} else {
+			err = k.SetStringValue("AppliesTo", cond)
+		}
+		_ = k.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// appliesTo is the search condition Explorer checks a verb's AppliesTo with:
+// each folder itself, and whatever has a path starting inside it.
+func appliesTo(dirs []string) string {
+	var or []string
+	for _, d := range dirs {
+		d = strings.TrimRight(d, `\`)
+		if d == "" || strings.Contains(d, `"`) {
+			continue
+		}
+		or = append(or, `System.ItemPathDisplay:="`+d+`"`, `System.ItemPathDisplay:~<"`+d+`\"`)
+	}
+	return strings.Join(or, " OR ")
 }
