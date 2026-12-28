@@ -240,7 +240,6 @@ func TestLocalDeleteBlockedOnHeldFolders(t *testing.T) {
 	}
 }
 
-
 // In on-demand mode the folder an account last mounted is what it syncs, even
 // when its account folder or pairs say otherwise.
 func TestActiveAccountFoldersPrefersTheMountedRoot(t *testing.T) {
