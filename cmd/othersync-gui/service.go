@@ -5772,6 +5772,21 @@ func setLocalRoute(path, id string, lr *account.LocalRoute) error {
 	})
 }
 
+// removeWhenFree deletes a file, trying again until the deadline while
+// something still has it open. One that isn't there is fine.
+func removeWhenFree(path string, deadline time.Time) error {
+	for {
+		err := os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // clearSyncData removes this device's sync setup (the pair list) and local sync
 // database (the per-account baseline + clone state) plus the on-demand etag
 // cache, so a later login starts clean. UI preferences (settings.json) are kept.
@@ -5799,10 +5814,20 @@ func (a *App) clearSyncData(d config.Dirs, accountID string) {
 		db := d.StateDB(accountID)
 		paths = append(paths, db, db+"-wal", db+"-shm")
 	}
+	// The account's engine was only told to stop: Windows refuses to delete the
+	// database until its last pass has ended and closed it. A baseline left
+	// behind makes a later sign-in take missing files for deletions.
+	deadline := time.Now().Add(stopFoldersTimeout)
+	left := ""
 	for _, p := range paths {
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		if err := removeWhenFree(p, deadline); err != nil {
 			slog.Warn("clear sync data", "path", p, "err", err)
+			left = p
 		}
+	}
+	if left != "" {
+		a.toastAccount("Some of the signed-out account's old sync data couldn't be removed. Quit " + brand.Current.Name + " and delete " + left + " before you sign in to that account again.")
+		return
 	}
 	slog.Info("cleared local sync data on sign-out")
 }

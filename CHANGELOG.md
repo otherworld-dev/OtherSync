@@ -39,6 +39,9 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - A switch to live files that is stopped part way, because another account needs
   signing in again for example, now says so rather than going back to virtual
   files without a word.
+- Signing out with "Also remove this device's sync setup & database" ticked now
+  always removes the database. On an account with live files it could be left
+  behind, as the last sync was still closing it.
 - Signing out an account while switching to another one no longer changes which
   account opens at the next start.
 - Updating from inside the app works when the Windows user name has an accent or

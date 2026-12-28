@@ -5,10 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/otherworld-dev/othersync/internal/account"
 	"github.com/otherworld-dev/othersync/internal/brand"
 	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/state"
 )
 
 // GitHub #11: two accounts ended up syncing one folder. A folder is refused if
@@ -192,6 +194,29 @@ func TestClearSyncDataRemovesTheAccountFolderRecord(t *testing.T) {
 	}
 	if s, _ := kept.LoadAccountState(); s.BaseDir != `C:\X` {
 		t.Fatalf("another account's folder record was touched: %+v", s)
+	}
+}
+
+// The engine closes its database a moment after it is told to stop. The reset
+// waits for that rather than leaving the old baseline behind.
+func TestClearSyncDataWaitsForTheDatabase(t *testing.T) {
+	d := config.Dirs{Config: t.TempDir(), Data: t.TempDir()}.WithAccount("gone")
+	st, err := state.Open(d.StateDB("gone"), "gone", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		closed <- st.Close()
+	}()
+	(&App{}).clearSyncData(d, "gone")
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	left, _ := filepath.Glob(d.StateDB("gone") + "*")
+	if len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
 	}
 }
 
