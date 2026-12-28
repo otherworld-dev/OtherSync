@@ -101,6 +101,35 @@ func TestSettleScriptMovesEverything(t *testing.T) {
 	}
 }
 
+// A path given with a short name, like C:\Users\RUNNER~1, is listed back in full.
+// The names were cut at the wrong place and the files moved under odd ones.
+func TestSettleScriptFromAShortPath(t *testing.T) {
+	long := filepath.Join(t.TempDir(), "a long folder name")
+	if err := os.MkdirAll(filepath.Join(long, "private", ".icons"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Notes.lnk", `.icons\notes.4.ico`} {
+		if err := os.WriteFile(filepath.Join(long, "private", name), []byte("new"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, _ := windows.UTF16PtrFromString(long)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	if n, err := windows.GetShortPathName(p, &buf[0], uint32(len(buf))); err != nil || n == 0 {
+		t.Fatalf("no short path: %v", err)
+	}
+	short := windows.UTF16ToString(buf)
+	if filepath.Base(short) == filepath.Base(long) {
+		t.Skip("this drive has no short names")
+	}
+	runSettle(t, filepath.Join(short, "real"), filepath.Join(short, "private"))
+	for _, name := range []string{"Notes.lnk", `.icons\notes.4.ico`} {
+		if b, err := os.ReadFile(filepath.Join(long, "real", name)); err != nil || string(b) != "new" {
+			t.Errorf("%s = %q, %v; want it moved under its own name", name, b, err)
+		}
+	}
+}
+
 // A file something has open can't be moved. It must stay where it is.
 func TestSettleScriptNeverLosesAFile(t *testing.T) {
 	root := t.TempDir()

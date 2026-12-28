@@ -148,6 +148,9 @@ func settleScript(real, private string) string {
 		"try {\r\n" +
 		"  [IO.Directory]::CreateDirectory($real) | Out-Null\r\n" +
 		"  if ([IO.Directory]::Exists($private)) {\r\n" +
+		// The listing spells short names like RUNNER~1 out in full, so the path
+		// cut off the front of each name has to be spelled out too.
+		"    $private = (New-Object IO.DirectoryInfo $private).FullName\r\n" +
 		"    foreach ($d in @(Get-ChildItem -LiteralPath $private -Recurse -Force -Directory)) {\r\n" +
 		"      $to = Join-Path $real $d.FullName.Substring($private.Length + 1)\r\n" +
 		"      [IO.Directory]::CreateDirectory($to) | Out-Null\r\n" +
