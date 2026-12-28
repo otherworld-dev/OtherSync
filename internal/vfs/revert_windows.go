@@ -73,6 +73,10 @@ type RevertPlan struct {
 	// Unread are folders that couldn't be listed: what is in them is unknown,
 	// so the plan may not be complete.
 	Unread []string
+	// Unopened are folders nobody has opened yet: Windows holds nothing of what
+	// is in them, so their files are in none of the lists above. Only for the
+	// question before the switch; there is nothing in them to convert.
+	Unopened []string
 }
 
 // RevertResult is what Run actually did.
@@ -110,8 +114,17 @@ func ScanRevert(localDir string, fate func(rel string) StubFate) (RevertPlan, er
 			}
 			return nil
 		}
-		if path == localDir || d.IsDir() {
-			return nil // dirs revert implicitly with the root's unregistration
+		if path == localDir {
+			return nil
+		}
+		if d.IsDir() {
+			// Dirs revert implicitly with the root's unregistration.
+			if populated, perr := cfDirPopulated(path); perr == nil && !populated {
+				if rel, rerr := filepath.Rel(localDir, path); rerr == nil {
+					plan.Unopened = append(plan.Unopened, filepath.ToSlash(rel))
+				}
+			}
+			return nil
 		}
 		rel, rerr := filepath.Rel(localDir, path)
 		if rerr != nil {

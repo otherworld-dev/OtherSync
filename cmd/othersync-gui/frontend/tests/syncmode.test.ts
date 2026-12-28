@@ -31,6 +31,10 @@ test("an empty folder, or nothing mounted, switches straight away", () => {
   assert.deepEqual(revertResult(JSON.stringify({ hydrated: 0, dehydrated: 0, error: "" })), { kind: "switch" });
 });
 
+test("folders nobody has opened are asked about on their own", () => {
+  assert.equal(revertResult(JSON.stringify({ hydrated: 0, dehydrated: 0, ignored: 0, unsynced: 0, unopened: 2, unopenedBytes: -1, dir: "d" })).kind, "ask");
+});
+
 test("an error, or an answer that isn't a summary, never switches", () => {
   assert.deepEqual(adoptResult('{"error":"offline"}'), { kind: "error", message: "offline" });
   assert.deepEqual(revertResult("Managed"), { kind: "error", message: "Managed" });
@@ -43,7 +47,7 @@ test("start fresh counts everything and warns about what is only here", () => {
     freshFromAdopt({ keep: 5, conflict: 1, upload: 2, replace: 3, uploadBytes: 0, dir: "d" }),
     { target: "ondemand", dir: "d", total: 11, localOnly: 2, changed: 1 });
   assert.deepEqual(
-    freshFromRevert({ hydrated: 1, dehydrated: 2, ignored: 3, unsynced: 4, downloadBytes: 0, folders: 1, dir: "d" }),
+    freshFromRevert({ hydrated: 1, dehydrated: 2, ignored: 3, unsynced: 4, downloadBytes: 0, unopened: 5, unopenedBytes: 0, folders: 1, dir: "d" }),
     { target: "live", dir: "d", total: 10, localOnly: 0, changed: 0 });
 });
 
