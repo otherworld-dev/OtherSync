@@ -80,6 +80,10 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   live files it failed on every sync and was renamed to a conflicted copy, and with
   virtual files it went to the server as an empty folder.
 - A folder that came back in a quick sync could be missing some of its files.
+- With virtual files, a file the server keeps under another name (such as
+  `.htaccess`) no longer turns up twice in the folder after a restart or a switch
+  to virtual files. The extra entry also stopped edits to the real file from
+  uploading, one left by an earlier version is removed.
 
 ## [0.5.0] - 2026-12-02
 

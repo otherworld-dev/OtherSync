@@ -1828,6 +1828,41 @@ func (w *Watcher) localName(remote string) string {
 	return w.ops.Decode(remote)
 }
 
+// dropDisguisedDouble removes full when it is a second entry for a file that is
+// already in the folder under its own name (".htaccess.nimboesc" next to
+// ".htaccess"), and reports whether it did. Older versions let Windows create
+// one whenever it asked for the folder again. It looks like a file of its own,
+// but deleting it deletes the real one on the server, and while it is there
+// escapeCollision refuses every edit of the real one.
+//
+// Both must be placeholders for the same server file, which a genuine file of
+// that name next to a new ".htaccess" is not, and the double must hold no edit.
+func (w *Watcher) dropDisguisedDouble(localDir, full, name string) bool {
+	twin := PlainTwin(localDir, name, w.ops.Decode)
+	if twin == "" {
+		return false
+	}
+	ch, err := cfInspect(full)
+	if err != nil || !ch.Placeholder || !ch.InSync || ch.NeedsUpload {
+		return false
+	}
+	id, err := cfPlaceholderIdentity(full)
+	if err != nil || len(id) == 0 {
+		return false
+	}
+	tid, err := cfPlaceholderIdentity(twin)
+	if err != nil || !strings.EqualFold(string(id), string(tid)) {
+		return false
+	}
+	w.suppressDelete(full) // our own remove, not the user's
+	if err := os.Remove(full); err != nil {
+		w.ops.Log("vfs remove second entry %s: %v", w.remoteFor(full), err)
+		return false
+	}
+	w.ops.Log("vfs removed %s: it was a second entry for %s", w.remoteFor(full), w.remoteFor(twin))
+	return true
+}
+
 // escapeCollision reports the neighbour that already owns the server name a
 // disguised file would be stored under, or "" when there is none. A disguised
 // ".htaccess" is PUT as ".htaccess.nimboesc"; a genuine file called
@@ -3721,6 +3756,10 @@ func (w *Watcher) reconcileDir(rel, knownETag string) bool {
 				child = rel + "/" + name
 			}
 			subdirs = append(subdirs, subdir{rel: child, etag: r.ETag})
+			continue
+		}
+		// The raw server name of a file that is also here under its own name.
+		if w.dropDisguisedDouble(localDir, full, name) {
 			continue
 		}
 		// Renamed on the server in case only ("report.pdf" -> "Report.pdf"):

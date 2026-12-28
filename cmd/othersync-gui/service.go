@@ -1631,11 +1631,18 @@ func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *e
 		// reaches the trimmed one instead, which can be another item (Deck
 		// #984), so the shell is never handed one. Reconcile gets the full
 		// listing and drops them itself, which is where the user is told.
+		//
+		// Nor a disguised file that is already here under its own name: Windows
+		// asks for the root again after every connect, and answering with
+		// ".htaccess.nimboesc" put a second entry next to ".htaccess".
+		here := filepath.Join(localDir, filepath.FromSlash(rel))
+		decode := func(name string) string { d, _ := eng.Escaper().Decode(name); return d }
 		shown := items[:0]
 		for _, it := range items {
-			if !winname.CannotHold(it.Name) {
-				shown = append(shown, it)
+			if winname.CannotHold(it.Name) || (!it.IsDir && vfs.PlainTwin(here, it.Name, decode) != "") {
+				continue
 			}
+			shown = append(shown, it)
 		}
 		items = shown
 		base := make(map[string]string, len(items))
