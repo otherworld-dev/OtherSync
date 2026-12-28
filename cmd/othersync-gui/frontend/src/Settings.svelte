@@ -85,6 +85,25 @@
   // from a synthetic filename; remove runs the (now checkpoint-warm) sweep that
   // deletes the disguised server copies. List rides the diag poll.
   let newEscape = $state("");
+
+  // The licence notices are a file next to index.html, written by tools/notices.
+  let noticesOpen = $state(false);
+  let notices = $state("");
+  let noticesClose = $state<HTMLButtonElement | null>(null);
+  async function showNotices() {
+    noticesOpen = true;
+    queueMicrotask(() => noticesClose?.focus());
+    if (notices) return;
+    try {
+      const res = await fetch("/third-party-notices.txt");
+      if (!res.ok) throw new Error(String(res.status));
+      notices = await res.text();
+    } catch {
+      notices = "";
+      noticesOpen = false;
+      tell({ title: "Couldn't open the licences", message: "The file that lists them is missing from this build." });
+    }
+  }
   // The remove sweep runs in a Go goroutine (the bound call returns at once);
   // the row's ext vanishes from the diag-fed list when the sweep completes, so
   // busy-state is "this ext is still listed after I asked to remove it".
@@ -766,11 +785,24 @@
         · <button class="link" onclick={() => App.OpenURL(brandWebsite)}>{hostname(brandWebsite)}</button>
         {#if brandHelp}· <button class="link" onclick={() => App.OpenURL(brandHelp)}>Help</button>{/if}
         · <button class="link" onclick={() => App.OpenURL("mailto:" + brandSupport)}>{brandSupport}</button>
+        · <button class="link" onclick={showNotices}>Open source licences</button>
       </p>
     {/if}
 
   </div>
 </div>
+
+{#if noticesOpen}
+  <div class="modalback">
+    <div class="addpanel modalbox noticesbox" role="dialog" aria-modal="true" aria-labelledby="noticestitle">
+      <div class="addhead" id="noticestitle">Open source licences</div>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (so the arrow keys scroll it) -->
+      <pre class="notices" tabindex="0">{notices}</pre>
+      <div class="addbtns"><button class="primary" bind:this={noticesClose} onclick={() => (noticesOpen = false)}>Close</button></div>
+    </div>
+  </div>
+{/if}
+<svelte:window onkeydown={(e) => { if (noticesOpen && e.key === "Escape") noticesOpen = false; }} />
 
 <ModeSwitch bind:this={modeSwitch} bind:pending={pendingMode} {accounts} {brandName} refresh={loadAccounts} />
 
@@ -855,6 +887,9 @@
   .modalback { position: fixed; inset: 0; background: var(--scrim); display: flex;
                align-items: center; justify-content: center; z-index: 50; }
   .modalbox { max-width: 360px; width: 90%; margin: 0; box-shadow: 0 10px 40px var(--shadow); }
+  .noticesbox { max-width: 640px; display: flex; flex-direction: column; max-height: 90%; box-sizing: border-box; }
+  .notices { flex: 1; min-height: 0; overflow: auto; margin: 8px 0; padding: 8px; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere;
+             background: var(--bg); border: 1px solid var(--border); border-radius: 6px; user-select: text; }
   .addpanel { border: 1px solid var(--border); background: var(--panel); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
   .addhead { font-size: 13px; margin-bottom: 8px; }
   .addbtns { display: flex; gap: 8px; margin-top: 10px; }

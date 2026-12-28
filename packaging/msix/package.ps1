@@ -294,6 +294,9 @@ if ($Store) {
 [System.IO.File]::WriteAllText(
     (Join-Path $stage "AppxManifest.xml"), $manifest, (New-Object System.Text.UTF8Encoding($false)))
 Copy-Item -Recurse -Force (Join-Path $here "Assets") (Join-Path $stage "Assets")
+# Licence texts travel with the app; Settings shows the notices from its own copy.
+Copy-Item -Force (Join-Path $repo "LICENSE") (Join-Path $stage "LICENSE.txt")
+Copy-Item -Force (Join-Path $repo "cmd\othersync-gui\frontend\public\third-party-notices.txt") (Join-Path $stage "third-party-notices.txt")
 
 # --- resource index (resources.pri) so Windows resolves the qualified asset
 # variants — specifically the "_altform-unplated" taskbar icons, without which

@@ -1,0 +1,7 @@
+Name: Google Play Billing
+Source: https://developer.android.com/google/play/billing
+---
+In the Google Play version only: Google Play Billing (com.android.billingclient)
+and Google Play services (com.google.android.gms). These are not open source.
+They are used under the Android Software Development Kit License:
+https://developer.android.com/studio/terms.html

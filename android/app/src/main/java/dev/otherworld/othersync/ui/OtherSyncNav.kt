@@ -42,6 +42,7 @@ import dev.otherworld.othersync.ui.screens.FavoritesScreen
 import dev.otherworld.othersync.ui.screens.FilesScreen
 import dev.otherworld.othersync.ui.screens.FolderPickerScreen
 import dev.otherworld.othersync.ui.screens.HomeScreen
+import dev.otherworld.othersync.ui.screens.LicencesScreen
 import dev.otherworld.othersync.ui.screens.LocalFolderPickerScreen
 import dev.otherworld.othersync.ui.screens.NotificationsScreen
 import dev.otherworld.othersync.ui.screens.PermissionsScreen
@@ -91,12 +92,14 @@ fun OtherSyncNav(vm: OtherSyncViewModel, supporterVm: SupporterViewModel) {
             state.route == Route.NOTIFICATIONS ||
             state.route == Route.SETTINGS ||
             state.route == Route.SUPPORT ||
+            state.route == Route.LICENCES ||
             inFileSubfolder
     ) {
         when {
             state.route == Route.LOCAL_PICKER -> vm.navigate(Route.ADD_FOLDER)
             state.route == Route.ADD_FOLDER -> vm.navigate(Route.FOLDERS)
             state.route == Route.SUPPORT -> vm.navigate(state.supportReturn)
+            state.route == Route.LICENCES -> vm.navigate(Route.SETTINGS)
             // Inside the browser, back walks up the tree rather than leaving.
             inFileSubfolder -> vm.filesUp()
             else -> vm.navigate(Route.HOME)
@@ -367,6 +370,7 @@ fun OtherSyncNav(vm: OtherSyncViewModel, supporterVm: SupporterViewModel) {
                     onIconChange = { icon -> supporterVm.setIcon(icon) },
                     onAccentChange = { a -> supporterVm.setAccent(a) },
                     onOpenSupport = { vm.openSupport(Route.SETTINGS) },
+                    onOpenLicences = { vm.navigate(Route.LICENCES) },
                     account = state.account,
                     onSignOut = { vm.signOut() },
                     onBack = { vm.navigate(Route.HOME) },
@@ -381,6 +385,8 @@ fun OtherSyncNav(vm: OtherSyncViewModel, supporterVm: SupporterViewModel) {
                 ) {
                     SupportActions(Supporter.repository)
                 }
+
+                Route.LICENCES -> LicencesScreen(onBack = { vm.navigate(Route.SETTINGS) })
 
                 Route.DIAGNOSTICS -> DiagnosticsScreen(
                     diagnostics = state.diagnostics,

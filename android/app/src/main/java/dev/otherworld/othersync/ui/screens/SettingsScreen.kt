@@ -78,6 +78,7 @@ fun SettingsScreen(
     onIconChange: (AppIcon) -> Unit,
     onAccentChange: (AccentChoice) -> Unit,
     onOpenSupport: () -> Unit,
+    onOpenLicences: () -> Unit,
     account: NcAccount?,
     onSignOut: () -> Unit,
     onBack: () -> Unit,
@@ -204,6 +205,17 @@ fun SettingsScreen(
             ) {
                 Text("Sign out", color = MaterialTheme.colorScheme.error)
             }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            SectionHeader("About")
+            Text(
+                "Open source licences",
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenLicences)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            )
             Spacer(Modifier.height(16.dp))
         }
     }

@@ -96,8 +96,10 @@ packaging/linux/appimage-docker.sh [output folder]
   the [type 2 runtime](https://github.com/AppImage/type2-runtime) 20251108, both
   MIT, downloaded from their release pages and checked against the SHA-256 in
   the script. The runtime is the start of the AppImage and has libfuse
-  (LGPL-2.1), squashfuse, zstd, zlib and musl linked in, so name those in the
-  third-party notices when an AppImage is published.
+  (LGPL-2.1), squashfuse, zstd, zlib, mimalloc and musl linked in. Their
+  notices are in `appimage-notices.txt`, which goes into the AppImage. When you
+  publish an AppImage, publish the libfuse and runtime source archives named in
+  that file next to it, as the LGPL asks for the source from the same place.
 - **Menu entry:** an AppImage doesn't add itself to the applications menu. Tools
   such as Gear Lever or AppImageLauncher do that with the desktop file and icon
   inside it.
