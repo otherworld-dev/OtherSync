@@ -1631,11 +1631,18 @@ func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *e
 		// reaches the trimmed one instead, which can be another item (Deck
 		// #984), so the shell is never handed one. Reconcile gets the full
 		// listing and drops them itself, which is where the user is told.
+		//
+		// Nor a disguised file that is already here under its own name: Windows
+		// asks for the root again after every connect, and answering with
+		// ".htaccess.nimboesc" put a second entry next to ".htaccess".
+		here := filepath.Join(localDir, filepath.FromSlash(rel))
+		decode := func(name string) string { d, _ := eng.Escaper().Decode(name); return d }
 		shown := items[:0]
 		for _, it := range items {
-			if !winname.CannotHold(it.Name) {
-				shown = append(shown, it)
+			if winname.CannotHold(it.Name) || (!it.IsDir && vfs.PlainTwin(here, it.Name, decode) != "") {
+				continue
 			}
+			shown = append(shown, it)
 		}
 		items = shown
 		base := make(map[string]string, len(items))
@@ -1670,6 +1677,10 @@ func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *e
 	// way to cancel it (Deck #701).
 	connKey, err := cfapi.MountStream(localDir, sidebarLabelFor(eng.Account), exe, hydrate, list)
 	if err != nil {
+		var other *cfapi.OtherAppError
+		if errors.As(err, &other) {
+			a.refuseMount(eng.Account.ID, otherAppMessage(other.Name)) // shown on its page
+		}
 		return err
 	}
 	slog.Info("cloud sync root connected", "dir", localDir)
@@ -5761,6 +5772,21 @@ func setLocalRoute(path, id string, lr *account.LocalRoute) error {
 	})
 }
 
+// removeWhenFree deletes a file, trying again until the deadline while
+// something still has it open. One that isn't there is fine.
+func removeWhenFree(path string, deadline time.Time) error {
+	for {
+		err := os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // clearSyncData removes this device's sync setup (the pair list) and local sync
 // database (the per-account baseline + clone state) plus the on-demand etag
 // cache, so a later login starts clean. UI preferences (settings.json) are kept.
@@ -5788,10 +5814,20 @@ func (a *App) clearSyncData(d config.Dirs, accountID string) {
 		db := d.StateDB(accountID)
 		paths = append(paths, db, db+"-wal", db+"-shm")
 	}
+	// The account's engine was only told to stop: Windows refuses to delete the
+	// database until its last pass has ended and closed it. A baseline left
+	// behind makes a later sign-in take missing files for deletions.
+	deadline := time.Now().Add(stopFoldersTimeout)
+	left := ""
 	for _, p := range paths {
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		if err := removeWhenFree(p, deadline); err != nil {
 			slog.Warn("clear sync data", "path", p, "err", err)
+			left = p
 		}
+	}
+	if left != "" {
+		a.toastAccount("Some of the signed-out account's old sync data couldn't be removed. Quit " + brand.Current.Name + " and delete " + left + " before you sign in to that account again.")
+		return
 	}
 	slog.Info("cleared local sync data on sign-out")
 }

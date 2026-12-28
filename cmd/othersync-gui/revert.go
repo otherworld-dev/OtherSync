@@ -196,6 +196,7 @@ func (a *App) runRevert(ctx context.Context, job *switchJob, eng *agent.Engine, 
 	if err != nil {
 		slog.Warn("revert rescan failed; remounting", "dir", dir, "err", err)
 		a.backToVirtual(acct)
+		a.revertStopped(job)
 		return
 	}
 	job.total.Store(int64(plan.Total()))
@@ -208,6 +209,7 @@ func (a *App) runRevert(ctx context.Context, job *switchJob, eng *agent.Engine, 
 		// placeholders keep working. Already-reverted files re-adopt on a
 		// future switch — nothing is lost either way.
 		a.backToVirtual(acct)
+		a.revertStopped(job)
 		return
 	}
 	if msg := a.applyMode(acct, config.ModeLive, false); msg != "" {
@@ -230,6 +232,22 @@ func (a *App) runRevert(ctx context.Context, job *switchJob, eng *agent.Engine, 
 	}
 	a.emit("activity")
 }
+
+// revertStopped tells the user their switch to live files didn't happen. The
+// shown account losing its sign-in restarts every account, which stops another
+// one's switch part way.
+func (a *App) revertStopped(job *switchJob) {
+	if !a.stopIsNews(job) {
+		return
+	}
+	slog.Warn("switch to live files stopped before it finished", "account", job.acct)
+	a.toastAccount(forAccount(job.acct, msgRevertStopped))
+}
+
+// stopIsNews: the user hasn't cancelled the job themselves or closed the app.
+func (a *App) stopIsNews(job *switchJob) bool { return !job.asked.Load() && !a.closing.Load() }
+
+const msgRevertStopped = "The switch to live files stopped before it finished, so this account is still on virtual files. No files were lost. You can switch again in Settings."
 
 // backToVirtual remounts an account whose revert stopped part way. Not while
 // the app is closing: its root is being disconnected, and the next start mounts

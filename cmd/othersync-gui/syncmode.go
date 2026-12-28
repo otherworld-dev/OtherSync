@@ -351,6 +351,7 @@ func (a *App) switchMode(acct, mode string) string {
 // screen, so that a test can record them instead.
 type modeSteps struct {
 	supported      func() bool
+	otherApp       func(dir string) string // another sync app connected to it, or ""
 	stopFolders    func(eng *agent.Engine) bool
 	resetBaselines func(eng *agent.Engine, dir string) error
 	disconnect     func(id string) // the registration stays
@@ -375,6 +376,7 @@ func (a *App) steps() modeSteps {
 	}
 	return modeSteps{
 		supported:      cfapi.Supported,
+		otherApp:       cfapi.OtherApp,
 		stopFolders:    func(eng *agent.Engine) bool { return eng.StopFolders(stopFoldersTimeout) },
 		resetBaselines: resetPairStatesUnder,
 		disconnect:     a.unmountAccount,
@@ -586,9 +588,15 @@ func (a *App) applyMode(acct, mode string, clear bool) string {
 	return warning
 }
 
+// otherAppMessage says that another sync app has the folder.
+func otherAppMessage(name string) string {
+	return "Another sync app (" + name + ") is using this folder, and Windows allows only one at a time. Close it or sign out of it, then try again."
+}
+
 // switchClash says why an account can't switch to mode because of another
-// account's folders, each judged by its own mode, or "". Windows allows no sync
-// root inside another, and two accounts must never sync one folder.
+// account's folders, each judged by its own mode, or another sync app, or "".
+// Windows allows no sync root inside another, and two accounts must never sync
+// one folder.
 func (a *App) switchClash(d config.Dirs, st account.Store, acct, mode, dir string, pairs []config.SyncPair, clear bool) string {
 	if clear {
 		if err := clearable(dir); err != nil {
@@ -600,7 +608,13 @@ func (a *App) switchClash(d config.Dirs, st account.Store, acct, mode, dir strin
 	}
 	active := activeAccountFolders(d, st, acct, a.modeOf)
 	if mode == config.ModeOnDemand {
-		return folderClash(dir, active)
+		if msg := folderClash(dir, active); msg != "" {
+			return msg
+		}
+		if name := a.steps().otherApp(dir); name != "" {
+			return otherAppMessage(name)
+		}
+		return ""
 	}
 	if clear {
 		return "" // its folder setup is forgotten, so nothing comes back

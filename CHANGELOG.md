@@ -36,6 +36,12 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - Nextcloud app shortcuts now appear in the Start menu on Windows 10 and on
   Microsoft Store installs. Ones made with an earlier version turn up after the
   next start.
+- A switch to live files that is stopped part way, because another account needs
+  signing in again for example, now says so rather than going back to virtual
+  files without a word.
+- Signing out with "Also remove this device's sync setup & database" ticked now
+  always removes the database. On an account with live files it could be left
+  behind, as the last sync was still closing it.
 - Signing out an account while switching to another one no longer changes which
   account opens at the next start.
 - Updating from inside the app works when the Windows user name has an accent or
@@ -64,6 +70,10 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - An account that isn't syncing because another account uses its folder says so on
   its page and in the flyout. It used to say "Up to date". With virtual files it
   also starts syncing as soon as the folder is free, rather than at the next start.
+- Switching to virtual files in a folder another sync app is running on (OneDrive or
+  the official Nextcloud client, for example) is refused before anything changes, and
+  the message names the app. It used to leave the account not syncing, and on some
+  versions of Windows it took the folder over from the other app.
 - Virtual files: opening a folder no longer leads to the same request to the server
   being repeated several times a second when Windows asks for it in capitals.
 - When a file here and a folder on the server had the same name, the folder could be
@@ -76,6 +86,10 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   live files it failed on every sync and was renamed to a conflicted copy, and with
   virtual files it went to the server as an empty folder.
 - A folder that came back in a quick sync could be missing some of its files.
+- With virtual files, a file the server keeps under another name (such as
+  `.htaccess`) no longer turns up twice in the folder after a restart or a switch
+  to virtual files. The extra entry also stopped edits to the real file from
+  uploading, one left by an earlier version is removed.
 
 ## [0.5.0] - 2026-12-02
 

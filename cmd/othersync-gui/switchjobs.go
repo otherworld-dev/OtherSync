@@ -26,6 +26,7 @@ type switchJob struct {
 	// conversion found half done at start. It doesn't stop another account.
 	resumed     bool
 	cancel      context.CancelFunc // nil when it can't be cancelled
+	asked       atomic.Bool        // the user pressed Cancel, rather than something else stopping it
 	done, total atomic.Int64
 	ended       chan struct{}
 	once        sync.Once
@@ -93,10 +94,11 @@ func (a *App) jobOf(acct string) *switchJob {
 	return a.jobs[acct]
 }
 
-// cancelJob cancels the account's running job if it is of that kind. Another
-// account's is never touched.
+// cancelJob is the user's Cancel: it stops the account's running job if it is
+// of that kind. Another account's is never touched.
 func (a *App) cancelJob(acct, kind string) {
 	if j := a.jobOf(acct); j != nil && j.kind == kind && j.cancel != nil {
+		j.asked.Store(true)
 		j.cancel()
 	}
 }
