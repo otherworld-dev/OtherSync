@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -71,6 +72,13 @@ type fakeDAV struct {
 	deletes []string          // paths DELETEd, in order
 	getN    map[string]int    // file -> GETs served, failures included
 	getLog  []string          // files GET, in the order asked for
+	moves   []string          // MOVEs that went through, as "old -> new"
+	moveN   int               // MOVEs asked for, refused ones included
+	// onMOVE, when set, may answer a MOVE instead: a status other than 0 is
+	// sent, after the move was carried out all the same when done is true.
+	onMOVE  func(from, to string) (status int, done bool)
+	failPUT func(rel string) int // status sent instead of accepting an upload (0 = accept)
+	failMK  func(rel string) int // likewise for MKCOL
 	// onGET, when set, runs before a GET is served and outside the lock, so a
 	// test can hold one download while it changes something.
 	onGET func(rel string)
@@ -224,6 +232,12 @@ func (f *fakeDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// as a real server would. The ETag header is what transport.Put reads
 		// back to record the baseline.
 		body, _ := io.ReadAll(r.Body)
+		if f.failPUT != nil {
+			if code := f.failPUT(rel); code != 0 {
+				w.WriteHeader(code)
+				return
+			}
+		}
 		f.puts[rel] = string(body)
 		f.putN[rel]++
 		etag := "e-put-" + rel
@@ -233,21 +247,98 @@ func (f *fakeDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 	case "MKCOL":
 		f.mkcols[rel]++
+		if f.failMK != nil {
+			if code := f.failMK(rel); code != 0 {
+				w.WriteHeader(code)
+				return
+			}
+		}
 		if _, exists := f.nodes[rel]; !exists {
 			f.nodes[rel] = davNode{isDir: true, etag: "e-mkcol-" + rel}
 		}
 		w.WriteHeader(http.StatusCreated)
+	case "MOVE":
+		f.moveN++
+		u, err := url.Parse(r.Header.Get("Destination"))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		to := strings.Trim(strings.TrimPrefix(u.Path, davPrefix), "/")
+		status, done := 0, true
+		if f.onMOVE != nil {
+			status, done = f.onMOVE(rel, to)
+			done = done || status == 0
+		}
+		if done {
+			if code := f.move(rel, to, r.Header.Get("Overwrite") != "F"); status == 0 {
+				status = code
+			}
+		}
+		w.WriteHeader(status)
 	case "DELETE":
 		f.deletes = append(f.deletes, rel)
 		if _, exists := f.nodes[rel]; !exists {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		delete(f.nodes, rel)
+		for p := range f.nodes {
+			if p == rel || davUnder(p, rel) {
+				delete(f.nodes, p)
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+// move carries a file or folder over with its ids and etags, as Nextcloud does,
+// and gives the folders above both places a new etag.
+func (f *fakeDAV) move(from, to string, overwrite bool) int {
+	if _, ok := f.nodes[from]; !ok {
+		return http.StatusNotFound
+	}
+	if _, ok := f.nodes[davParent(to)]; !ok {
+		return http.StatusConflict
+	}
+	if _, ok := f.nodes[to]; ok && !overwrite {
+		return http.StatusPreconditionFailed
+	}
+	for p, n := range f.nodes {
+		if p == from || davUnder(p, from) {
+			delete(f.nodes, p)
+			f.nodes[to+p[len(from):]] = n
+		}
+	}
+	f.moves = append(f.moves, from+" -> "+to)
+	for _, p := range []string{from, to} {
+		for d := davParent(p); ; d = davParent(d) {
+			if n, ok := f.nodes[d]; ok {
+				n.etag += "m"
+				f.nodes[d] = n
+			}
+			if d == "" {
+				break
+			}
+		}
+	}
+	return http.StatusCreated
+}
+
+func (f *fakeDAV) moveLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.moves...)
+}
+
+func (f *fakeDAV) moveCount() int { f.mu.Lock(); defer f.mu.Unlock(); return f.moveN }
+
+func (f *fakeDAV) node(p string) (davNode, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, ok := f.nodes[p]
+	return n, ok
 }
 
 // multistatus renders dir's self row plus its children (all descendants when

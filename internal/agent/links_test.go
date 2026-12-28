@@ -28,7 +28,7 @@ func linkDir(t *testing.T, target, link string) {
 	}
 }
 
-func dirNames(t *testing.T, dir string) string {
+func listed(t *testing.T, dir string) string {
 	t.Helper()
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -69,7 +69,7 @@ func TestALinkInTheSyncFolderIsLeftAlone(t *testing.T) {
 			t.Errorf("made on the server: %s", n)
 		}
 	}
-	if got := dirNames(t, filepath.Join(p.LocalDir, "Docs")); got != "elsewhere f000.txt f001.txt f002.txt" {
+	if got := listed(t, filepath.Join(p.LocalDir, "Docs")); got != "elsewhere f000.txt f001.txt f002.txt" {
 		t.Errorf("Docs holds %q", got)
 	}
 	if err := e.dirs.SavePairs([]config.SyncPair{{LocalDir: p.LocalDir, RemoteRoot: p.RemoteRoot}}); err != nil {
@@ -122,7 +122,7 @@ func TestAFolderReplacedByALinkIsNotDeletedOnTheServer(t *testing.T) {
 			if d := f.deletePaths(); len(d) != 0 {
 				t.Fatalf("deleted on the server: %v", d)
 			}
-			if got := dirNames(t, other); got != "" {
+			if got := listed(t, other); got != "" {
 				t.Fatalf("written through the link: %s", got)
 			}
 
@@ -134,7 +134,7 @@ func TestAFolderReplacedByALinkIsNotDeletedOnTheServer(t *testing.T) {
 			if d := f.deletePaths(); len(d) != 0 {
 				t.Fatalf("taking the link away deleted on the server: %v", d)
 			}
-			if got := dirNames(t, docs); got != "f000.txt f001.txt f002.txt new.txt" {
+			if got := listed(t, docs); got != "f000.txt f001.txt f002.txt new.txt" {
 				t.Fatalf("Docs holds %q once the link is gone", got)
 			}
 		})
@@ -168,13 +168,53 @@ func TestAFirstSyncDoesNotWriteThroughALink(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if a, b := dirNames(t, top), dirNames(t, deep); a != "" || b != "" {
+	if a, b := listed(t, top), listed(t, deep); a != "" || b != "" {
 		t.Errorf("written through the links: %q, %q", a, b)
 	}
-	if got := dirNames(t, filepath.Join(p.LocalDir, "Other")); got != "In c.txt" {
+	if got := listed(t, filepath.Join(p.LocalDir, "Other")); got != "In c.txt" {
 		t.Errorf("Other holds %q", got)
 	}
 	if d := f.deletePaths(); len(d) != 0 {
 		t.Errorf("deleted on the server: %v", d)
+	}
+}
+
+// A folder holding a link is renamed: one MOVE on the server, whose folder at
+// the link's place (sent as an empty one by an earlier version) goes with it.
+func TestAMovedFolderHoldingALinkStaysAMove(t *testing.T) {
+	for _, route := range []string{"quick", "full"} {
+		t.Run(route, func(t *testing.T) {
+			f, e, p := seededFolderPair(t, "Docs", 3)
+			f.setNode("Docs/link", davNode{isDir: true, etag: "e-link"})
+			f.setNode("Docs", davNode{isDir: true, etag: "e-dir2"})
+			f.setNode("", davNode{isDir: true, etag: "e-root2"})
+			linkDir(t, t.TempDir(), filepath.Join(p.LocalDir, "Docs", "link"))
+			ctx := context.Background()
+			if _, err := e.SyncOnce(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(p.LocalDir, "Docs"), filepath.Join(p.LocalDir, "Papers")); err != nil {
+				t.Fatal(err)
+			}
+			if route == "quick" {
+				if _, err := e.SyncPaths(ctx, p, []string{"Docs", "Papers"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := 0; i < 2; i++ {
+				if stats, err := e.SyncOnce(ctx, p); err != nil || stats.Failed != 0 {
+					t.Fatalf("%+v, %v", stats, err)
+				}
+			}
+			if d := f.deletePaths(); len(d) != 0 {
+				t.Errorf("deleted on the server: %v", d)
+			}
+			if puts := f.putPaths(); len(puts) != 0 {
+				t.Errorf("sent again: %v", puts)
+			}
+			if got := listed(t, filepath.Join(p.LocalDir, "Papers")); got != "f000.txt f001.txt f002.txt link" {
+				t.Errorf("Papers holds %q", got)
+			}
+		})
 	}
 }

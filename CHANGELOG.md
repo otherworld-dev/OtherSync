@@ -13,6 +13,8 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 
 ### Changed
 
+- A folder moved or renamed in a live folder on this PC is moved on the server in
+  one go, rather than deleted there and uploaded again.
 - Live or virtual files is now chosen for each account, on that account's page in
   Settings, rather than once for the whole app. Switching one account leaves the
   others syncing. After updating every account keeps the choice you had.
@@ -48,6 +50,8 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   the two names, a delete of the old one was sent as well.
 - A file edited while an account was being switched from virtual to live files
   could be deleted with the edit in it. It is now kept.
+- A folder or file whose name only changed in its capitals on the server is renamed
+  here as well. Before, it could end up deleted on both sides.
 - Right after leaving virtual files, a missing file is always restored rather than
   deleted on the server, even if the app can't read which folders that applies to.
 - That restoring now stops as soon as the folder is complete, and not before. If
