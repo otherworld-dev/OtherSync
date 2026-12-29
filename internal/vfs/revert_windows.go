@@ -17,9 +17,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 // Seams (see the cfapi seams at the top of watcher_windows.go).
@@ -31,6 +32,16 @@ var (
 	cfIsPlaceholder = func(fi os.FileInfo, full string) bool {
 		d, ok := fi.Sys().(*syscall.Win32FileAttributeData)
 		return ok && d.FileAttributes&windowsFileAttributeReparsePoint != 0
+	}
+	// cfIsCloudFile is cfIsPlaceholder for the pass that turns files back and
+	// deletes: of the reparse points only the cloud ones, so never a junction
+	// or a symlink. If the tag can't be read it counts, as something to look at.
+	cfIsCloudFile = func(fi os.FileInfo, full string) bool {
+		if !cfIsPlaceholder(fi, full) {
+			return false
+		}
+		ph, err := cfapi.IsPlaceholder(filepath.FromSlash(full))
+		return ph || err != nil
 	}
 	// cfIsDehydrated reports whether a placeholder is an online-only stub with
 	// no bytes on disk. Attribute-only.
@@ -59,6 +70,13 @@ type RevertPlan struct {
 	// sync will re-download after the switch. Shown to the user before
 	// confirming. Ignored and Unsynced stubs are not in it.
 	DownloadBytes int64
+	// Unread are folders that couldn't be listed: what is in them is unknown,
+	// so the plan may not be complete.
+	Unread []string
+	// Unopened are folders nobody has opened yet: Windows holds nothing of what
+	// is in them, so their files are in none of the lists above. Only for the
+	// question before the switch; there is nothing in them to convert.
+	Unopened []string
 }
 
 // RevertResult is what Run actually did.
@@ -87,12 +105,26 @@ func ScanRevert(localDir string, fate func(rel string) StubFate) (RevertPlan, er
 				return err
 			}
 			if d != nil && d.IsDir() {
+				rel, rerr := filepath.Rel(localDir, path)
+				if rerr != nil {
+					rel = path
+				}
+				plan.Unread = append(plan.Unread, filepath.ToSlash(rel))
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if path == localDir || d.IsDir() {
-			return nil // dirs revert implicitly with the root's unregistration
+		if path == localDir {
+			return nil
+		}
+		if d.IsDir() {
+			// Dirs revert implicitly with the root's unregistration.
+			if populated, perr := cfDirPopulated(path); perr == nil && !populated {
+				if rel, rerr := filepath.Rel(localDir, path); rerr == nil {
+					plan.Unopened = append(plan.Unopened, filepath.ToSlash(rel))
+				}
+			}
+			return nil
 		}
 		rel, rerr := filepath.Rel(localDir, path)
 		if rerr != nil {
@@ -103,8 +135,8 @@ func ScanRevert(localDir string, fate func(rel string) StubFate) (RevertPlan, er
 		if ierr != nil {
 			return nil
 		}
-		if !cfIsPlaceholder(fi, filepath.ToSlash(path)) {
-			return nil // plain file — live mode already understands it
+		if !cfIsCloudFile(fi, filepath.ToSlash(path)) {
+			return nil // plain file (live mode already understands it) or a link
 		}
 		if cfIsDehydrated(fi, path) {
 			f := StubDownloads
@@ -134,6 +166,12 @@ func ScanRevert(localDir string, fate func(rel string) StubFate) (RevertPlan, er
 // Total is how many entries Run works through.
 func (p RevertPlan) Total() int {
 	return len(p.Hydrated) + len(p.Dehydrated) + len(p.Ignored) + len(p.Unsynced)
+}
+
+// Left is everything in the plan and what it couldn't look into. After a Run, a
+// new scan's Left is what is still in the way.
+func (p RevertPlan) Left() []string {
+	return slices.Concat(p.Hydrated, p.Dehydrated, p.Ignored, p.Unsynced, p.Unread)
 }
 
 // Run executes the plan: revert hydrated, delete every stub. progress gets
@@ -172,7 +210,18 @@ func (p RevertPlan) Run(ctx context.Context, localDir string, progress func(done
 		// A stub holds no content; deleting it cannot lose data. Live sync
 		// restores it from the server as a real file, or, under an ignored
 		// path or outside every sync folder, leaves it on the server only.
-		if err := os.Remove(filepath.Join(localDir, filepath.FromSlash(rel))); err != nil && !os.IsNotExist(err) {
+		// But the scan can be minutes old, and a file opened and edited since
+		// holds content nobody has uploaded: look again right before.
+		full := filepath.Join(localDir, filepath.FromSlash(rel))
+		fi, err := os.Lstat(full)
+		if os.IsNotExist(err) || (err == nil && !(cfIsCloudFile(fi, filepath.ToSlash(full)) && cfIsDehydrated(fi, full))) {
+			res.Skipped++
+			continue
+		}
+		if err == nil {
+			err = os.Remove(full)
+		}
+		if err != nil && !os.IsNotExist(err) {
 			res.Failed++
 			continue
 		}

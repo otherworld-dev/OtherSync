@@ -11,7 +11,7 @@ package syncguard
 import (
 	"fmt"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // sampleLimit bounds how many affected paths a trip records for the review UI.

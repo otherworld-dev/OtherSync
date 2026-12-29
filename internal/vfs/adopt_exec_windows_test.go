@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // recordMarks swaps cfMarkInSync for a recorder and restores it afterwards.
@@ -105,6 +105,26 @@ func TestAdoptNeverMarksUnconfirmedFiles(t *testing.T) {
 	}
 	if !markedHas(*marked, dir, "uploads-ok.txt") {
 		t.Error("a successfully uploaded file should have been marked in-sync")
+	}
+}
+
+// Once the mount is gone the uploads stop, and a file whose upload was under
+// way isn't marked: its folder is going back to normal files.
+func TestUploadPendingStops(t *testing.T) {
+	dir := adoptTree(t, "one.txt:4:0", "two.txt:4:0")
+	marked := recordMarks(t)
+	stopped := false
+	var asked []string
+	UploadPending(dir, "", []UploadItem{{Rel: "one.txt", RemoteRel: "one.txt"}, {Rel: "two.txt", RemoteRel: "two.txt"}}, AdoptOps{
+		Upload: func(rel, _ string) error {
+			asked = append(asked, rel)
+			stopped = true
+			return nil
+		},
+		Stop: func() bool { return stopped },
+	})
+	if len(asked) != 1 || len(*marked) != 0 {
+		t.Errorf("uploaded %v, marked %v; want one upload and no marks", asked, *marked)
 	}
 }
 

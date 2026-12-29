@@ -37,9 +37,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // Action is what adopt will do with one pre-existing local entry.
@@ -231,7 +231,7 @@ func ScanView(localDir string, remote engine.RemoteListing, skip func(rel string
 			}
 			return nil
 		}
-		if d.IsDir() {
+		if d.IsDir() || engine.IsLinkEntry(d) {
 			return nil
 		}
 		fi, ierr := d.Info()
@@ -300,7 +300,12 @@ type AdoptOps struct {
 	Upload func(rel, remoteRel string) error
 	// Log records progress; optional.
 	Log func(format string, args ...any)
+	// Stop, asked before each file and again before one is marked, ends the
+	// uploads when the folder is no longer this mount's; optional.
+	Stop func() bool
 }
+
+func (o AdoptOps) stopped() bool { return o.Stop != nil && o.Stop() }
 
 func (o AdoptOps) logf(format string, args ...any) {
 	if o.Log != nil {
@@ -490,12 +495,20 @@ func UploadPending(localDir, remoteRoot string, uploads []UploadItem, ops AdoptO
 		return len(uploads)
 	}
 	for _, u := range uploads {
+		if ops.stopped() {
+			return failed
+		}
 		if err := ops.Upload(u.Rel, u.RemoteRel); err != nil {
 			// NOT marked: the server does not have it, so marking would expose
 			// it to the reconcile deleter.
 			ops.logf("adopt: upload %s: %v", u.Rel, err)
 			failed++
 			continue
+		}
+		// The upload can outlast the mount. Marking the file now would leave a
+		// placeholder in a folder that is going back to normal files.
+		if ops.stopped() {
+			return failed
 		}
 		full := filepath.Join(localDir, filepath.FromSlash(u.Rel))
 		if err := adoptMark(full, remoteRoot, u.RemoteRel); err != nil {

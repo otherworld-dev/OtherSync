@@ -8,7 +8,7 @@ import (
 
 // cmdNotifications lists the account's current Nextcloud notifications.
 //
-//	nimbo notifications
+//	othersync notifications
 func cmdNotifications(ctx context.Context, _ []string) error {
 	client, _, err := clientForDefault()
 	if err != nil {

@@ -51,8 +51,8 @@ A headless **sync daemon** holds all the logic; thin frontends (the CLI and the
 Wails tray GUI) drive it over a local control API.
 
 ```
-cmd/nimbo      command-line interface
-cmd/nimbo-gui  system-tray app
+cmd/othersync      command-line interface
+cmd/othersync-gui  system-tray app
 internal/account    Login Flow v2, app-password storage (OS keychain), metadata
 internal/transport  authenticated HTTP, WebDAV, OCS, capabilities, notifications
 internal/engine     three-way diff, remote/local discovery, rename detection
@@ -82,45 +82,45 @@ choosing folders. Working today:
 go build ./...
 
 # Authenticate (opens a browser; stores an app password in your OS keychain)
-nimbo login https://cloud.example.com
+othersync login https://cloud.example.com
 
-nimbo accounts          # list configured accounts
-nimbo caps              # server version + notify_push availability
-nimbo ls [remote-path]  # list a remote directory
-nimbo get <remote> [local]
-nimbo put <local> <remote>
-nimbo rm  <remote-path>
+othersync accounts          # list configured accounts
+othersync caps              # server version + notify_push availability
+othersync ls [remote-path]  # list a remote directory
+othersync get <remote> [local]
+othersync put <local> <remote>
+othersync rm  <remote-path>
 
 # The sync engine
-nimbo plan  <local-dir> [remote-dir]  # dry run: show what a sync would do
-nimbo sync  <local-dir> [remote-dir]  # apply it once (bidirectional)
-nimbo watch <local-dir> [remote-dir]  # keep in sync continuously (live)
+othersync plan  <local-dir> [remote-dir]  # dry run: show what a sync would do
+othersync sync  <local-dir> [remote-dir]  # apply it once (bidirectional)
+othersync watch <local-dir> [remote-dir]  # keep in sync continuously (live)
 
 # Notifications
-nimbo notifications     # list current Nextcloud notifications
+othersync notifications     # list current Nextcloud notifications
 
 # Sharing
-nimbo share link <remote> [password]   # create a public link
-nimbo share user <remote> <user>       # share with a user
-nimbo share list <remote> / rm <id>
+othersync share link <remote> [password]   # create a public link
+othersync share user <remote> <user>       # share with a user
+othersync share list <remote> / rm <id>
 
 # Bandwidth
-nimbo limit up <kbps> down <kbps>       # caps (KiB/s); 'none' to clear
+othersync limit up <kbps> down <kbps>       # caps (KiB/s); 'none' to clear
 
 # Sync pairs (used by the tray app)
-nimbo pair add <local-dir> [remote-dir]   # configure a folder to keep synced
-nimbo pair list
-nimbo pair rm <index>
-nimbo pair exclude <index> add <glob>     # per-folder selective sync
-nimbo ignore add <glob>                   # global ignore patterns
+othersync pair add <local-dir> [remote-dir]   # configure a folder to keep synced
+othersync pair list
+othersync pair rm <index>
+othersync pair exclude <index> add <glob>     # per-folder selective sync
+othersync ignore add <glob>                   # global ignore patterns
 
-nimbo logout            # remove account + keychain secret
+othersync logout            # remove account + keychain secret
 ```
 
 ## Desktop GUI (`nimbo-gui`)
 
 A native [Fyne](https://fyne.io) tray app that runs the sync agent in the
-background. Set folders up once (`nimbo pair add`), then launch it (e.g. at
+background. Set folders up once (`othersync pair add`), then launch it (e.g. at
 login):
 
 - **Tray menu** — quick access to your **Nextcloud apps**, **favourited folders**
@@ -148,18 +148,18 @@ login):
 The GUI is a **Wails v3** app (Go + a Svelte/WebView2 frontend) — it gives a
 OneDrive-style tray flyout. It needs Node/npm (frontend build), a C compiler
 (MinGW-w64, for cgo), and the WebView2 runtime (ships with Windows 11). The
-`nimbo` CLI stays cgo-free and needs none of this.
+`othersync` CLI stays cgo-free and needs none of this.
 
 ```sh
 # CLI — no C compiler / Node needed
-CGO_ENABLED=0 go build -o bin/nimbo ./cmd/nimbo
+CGO_ENABLED=0 go build -o bin/othersync ./cmd/othersync
 
 # GUI:
 #   1) build the frontend
-cd cmd/nimbo-gui/frontend && npm install && npm run build && cd -
+cd cmd/othersync-gui/frontend && npm install && npm run build && cd -
 #   2) build the binary (gcc on PATH, cgo on). -H windowsgui = no console
 #      window (also stops a console flashing when Explorer invokes a verb).
-CGO_ENABLED=1 go build -ldflags "-H windowsgui" -o bin/nimbo-gui ./cmd/nimbo-gui
+CGO_ENABLED=1 go build -ldflags "-H windowsgui" -o bin/nimbo-gui ./cmd/othersync-gui
 # (or use the Wails CLI: `wails3 build` for an icon + installer)
 ```
 

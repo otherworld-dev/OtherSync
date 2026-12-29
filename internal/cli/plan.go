@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/agent"
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/agent"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // cmdPlan prints the reconciliation plan for a sync pair without applying it.
 //
-//	nimbo plan <local-dir> [remote-dir]
+//	othersync plan <local-dir> [remote-dir]
 func cmdPlan(ctx context.Context, args []string) error {
 	if len(args) < 1 || len(args) > 2 {
-		return fmt.Errorf("usage: nimbo plan <local-dir> [remote-dir]")
+		return fmt.Errorf("usage: othersync plan <local-dir> [remote-dir]")
 	}
 	p := agent.Pair{LocalDir: args[0]}
 	if len(args) == 2 {

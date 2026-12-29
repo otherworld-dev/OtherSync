@@ -3,7 +3,7 @@ package agent
 // The damage guard: refusing a sync pass that looks like the SERVER lost data
 // rather than the user changing things.
 //
-// Nimbo already refuses to propagate a bulk deletion TO the server (see
+// OtherSync already refuses to propagate a bulk deletion TO the server (see
 // localRootVanished and bulkDeleteGuardTrips in agent.go). This is the mirror
 // image, and it protects the copy on this PC: a server restored from an old
 // snapshot, a shared folder someone emptied, or ransomware.
@@ -27,11 +27,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/state"
-	"github.com/otherworld/nimbo/internal/syncguard"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/state"
+	"github.com/otherworld-dev/othersync/internal/syncguard"
 )
 
 // errGuardStateUnavailable is what every pair on the account fails with while
@@ -166,11 +166,14 @@ func (e *Engine) freezePair(p Pair, f config.Freeze) error {
 		return err
 	}
 	_ = e.reloadGuardState()
-	e.status("Sync paused — needs review")
+	e.status(frozenStatus)
 	e.toastFrozen(p.LocalDir, f.Reason)
 	slog.Error("damage guard: pausing folder", "local", p.LocalDir, "reason", f.Reason)
 	return nil
 }
+
+// frozenStatus is the status line while a folder is paused for review.
+const frozenStatus = "Sync paused — needs review"
 
 // toastFrozen surfaces a freeze to the desktop.
 //
@@ -319,7 +322,7 @@ type FrozenView struct {
 func (e *Engine) FrozenViews() map[string]FrozenView {
 	out := map[string]FrozenView{}
 	set := e.guard.Load()
-	if set == nil {
+	if set == nil || len(*set) == 0 { // the usual case, without reading the pairs file
 		return out
 	}
 	pairs, err := e.Pairs()

@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/license"
+	"github.com/otherworld-dev/othersync/internal/license"
 )
 
 const keyFile = "tools/licensegen/.signing-key"

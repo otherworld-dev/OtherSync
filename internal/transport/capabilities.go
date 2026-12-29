@@ -3,7 +3,7 @@ package transport
 import "context"
 
 // Capabilities is the subset of the Nextcloud capabilities document that
-// Nimbo cares about. The full document is large; we decode only what we
+// OtherSync cares about. The full document is large; we decode only what we
 // use and let the rest fall away.
 type Capabilities struct {
 	Version    ServerVersion

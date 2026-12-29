@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/state"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/state"
 )
 
 func maintTestStore(t *testing.T) *state.Store {

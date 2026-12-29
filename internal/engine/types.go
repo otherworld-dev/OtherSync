@@ -15,7 +15,7 @@ package engine
 import (
 	"time"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // RemoteState is what a PROPFIND told us about a path right now.

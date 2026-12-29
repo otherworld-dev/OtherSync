@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // A failure is classified by what it is, never by words in its message: the

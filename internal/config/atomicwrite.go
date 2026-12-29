@@ -4,7 +4,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/otherworld/nimbo/internal/atomicfile"
+	"github.com/otherworld-dev/othersync/internal/atomicfile"
 )
 
 // The atomic save itself lives in internal/atomicfile, which the account store

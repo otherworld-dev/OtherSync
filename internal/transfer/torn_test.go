@@ -1,7 +1,7 @@
 package transfer
 
 // The checksum an upload declares must be the checksum of the bytes that
-// arrive. Nimbo hashed the file, then read it again to send it; a program
+// arrive. OtherSync hashed the file, then read it again to send it; a program
 // writing in between (Outlook with an attached .pst) made the server keep
 // torn bytes under a checksum they did not match, and every other computer
 // then failed to download them, forever (Deck #691).

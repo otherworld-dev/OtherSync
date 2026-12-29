@@ -1,7 +1,7 @@
 ; Inno Setup script for OtherSync's Setup.exe (published as OtherSync-Setup.exe).
 ;
 ; It's a bootstrapper, not a traditional file-install: it bundles the signed MSIX
-; and, on install (elevated), runs Add-AppxPackage so the real app is the MSIX
+; and runs Add-AppxPackage so the real app is the MSIX
 ; (which owns the Explorer context menu, auto-data container, etc.). The app is
 ; removed via Settings > Apps, so this installer creates no Program Files app
 ; dir and no uninstaller of its own.
@@ -64,7 +64,7 @@ OutputDir=.
 OutputBaseFilename=Nimbo-Setup-{#AppVer}
 Compression=lzma2
 SolidCompression=yes
-SetupIconFile=..\..\cmd\nimbo-gui\assets\nimbo.ico
+SetupIconFile=..\..\cmd\othersync-gui\assets\othersync.ico
 AppMutex=Nimbo
 
 [Files]
@@ -138,17 +138,59 @@ end;
 //
 // When both fail, Windows' own reasons go to ErrFile so Setup can show them:
 // a bare "returned 1" told nobody that the PC was simply too old (Deck #985).
-function InstallPackage(const ErrFile: String; var rc: Integer): Boolean;
+//
+// It runs as the user who started Setup, not as the account Setup is elevated
+// to: a package is installed per user, so on a standard account, where UAC asks
+// for an administrator's password, it ended up in the administrator's Start menu
+// (GitHub #43). That user can't open {tmp}, hence ShareDir. If Setup was already
+// started elevated there is no other user and this behaves like Exec.
+function InstallPackage(const Msix, ErrFile: String; var rc: Integer): Boolean;
 var
   Cmd: String;
 begin
   Cmd := '$ErrorActionPreference = ''Stop''; ' +
-    'Get-Process -Name nimbo-gui -ErrorAction SilentlyContinue | Stop-Process -Force; ' +
+    'Get-Process -Name nimbo-gui -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
     'try { Add-AppxPackage -AppInstallerFile ' + PSQuote('{#FeedUrl}') + ' -ForceTargetApplicationShutdown } ' +
     'catch { $feed = $_.Exception.Message; ' +
-      'try { Add-AppxPackage -Path ' + PSQuote(ExpandConstant('{tmp}\Nimbo.msix')) + ' -ForceApplicationShutdown -ForceUpdateFromAnyVersion } ' +
+      'try { Add-AppxPackage -Path ' + PSQuote(Msix) + ' -ForceApplicationShutdown -ForceUpdateFromAnyVersion } ' +
       'catch { Set-Content -LiteralPath ' + PSQuote(ErrFile) + ' -Value @($_.Exception.Message, '''', (''Online install: '' + $feed)); exit 1 } }';
-  Result := Exec('powershell.exe', '-NoProfile -NonInteractive -Command "' + Cmd + '"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  try
+    Result := ExecAsOriginalUser('powershell.exe', '-NoProfile -NonInteractive -Command "' + Cmd + '"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  except
+    // Raised only if the unelevated half of Setup has died.
+    Log('Package install could not be started: ' + GetExceptionMessage);
+    Result := False;
+  end;
+end;
+
+// ShareDir is where the user who started Setup can read the bundled MSIX. It is
+// in Program Files because only administrators can add or replace files there.
+function ShareDir: String;
+begin
+  Result := ExpandConstant('{commonpf}\OtherSync\Setup');
+end;
+
+// PrepareShareDir puts the MSIX in ShareDir, with an empty ErrFile beside it that
+// ordinary users may write to (that one file, not the folder).
+function PrepareShareDir(const Msix, ErrFile: String): Boolean;
+var
+  rc: Integer;
+begin
+  Result := ForceDirectories(ShareDir)
+    and CopyFile(ExpandConstant('{tmp}\Nimbo.msix'), Msix, False)
+    and SaveStringToFile(ErrFile, '', False);
+  if not Result then Exit;
+  // S-1-5-32-545 is Users, whatever Windows' language. Without this only the
+  // reason for a failure is lost, so carry on.
+  if not Exec(ExpandConstant('{sys}\icacls.exe'), '"' + ErrFile + '" /grant *S-1-5-32-545:(R,W)', '', SW_HIDE, ewWaitUntilTerminated, rc) or (rc <> 0) then
+    Log('Could not open the error file to users');
+end;
+
+procedure RemoveShareDir;
+begin
+  DelTree(ShareDir, True, True, True);
+  // Only goes if it is empty: the badges live in here too.
+  RemoveDir(ExpandConstant('{commonpf}\OtherSync'));
 end;
 
 // --- Explorer overlay badges (research-settled 2026-08-17, Deck #561) ---
@@ -166,7 +208,7 @@ end;
 //
 // The folder was Program Files\Nimbo\Shell before the OtherSync rename (#1005).
 // It is retired once the badges are registered from the new one; the in-app
-// "Enable badges" step (cmd/nimbo-gui/badges_windows.go) does the same.
+// "Enable badges" step (cmd/othersync-gui/badges_windows.go) does the same.
 
 // BadgesRegisteredUnder reports whether all four badge classes now load their
 // DLL from somewhere under Dir.
@@ -327,7 +369,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   rc: Integer;
-  ErrFile: String;
+  Msix, ErrFile: String;
   Err: AnsiString;
 begin
   Result := '';
@@ -340,15 +382,27 @@ begin
     Exit;
   end;
 #endif
-  ErrFile := ExpandConstant('{tmp}\install-error.txt');
+  Msix := ShareDir + '\Nimbo.msix';
+  ErrFile := ShareDir + '\install-error.txt';
+  Err := '';
   rc := -1;
-  if not InstallPackage(ErrFile, rc) then
-    rc := -1;
+  try
+    if not PrepareShareDir(Msix, ErrFile) then
+    begin
+      Result := 'OtherSync could not be installed: Setup could not write to ' + ShareDir + '.';
+      Exit;
+    end;
+    if not InstallPackage(Msix, ErrFile, rc) then
+      rc := -1;
+    LoadStringFromFile(ErrFile, Err);
+  finally
+    RemoveShareDir;
+  end;
   Log('Package install returned ' + IntToStr(rc));
   if rc = 0 then Exit;
 
   Result := 'OtherSync could not be installed.';
-  if LoadStringFromFile(ErrFile, Err) and (Trim(String(Err)) <> '') then
+  if Trim(String(Err)) <> '' then
   begin
     Log('Package install error: ' + String(Err));
     Result := Result + #13#10#13#10 + 'Windows said: ' + Trim(String(Err));

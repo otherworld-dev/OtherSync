@@ -11,7 +11,7 @@ package cfapi
 // A packaged (MSIX) app cannot write HKLM at all — its registry writes are
 // virtualised into the package's private hive — so the hand-written registry
 // path in cfapi_windows.go could only ever create an HKCU key that Windows does
-// not read. That is why Nimbo has never shown status icons on an installed
+// not read. That is why OtherSync has never shown status icons on an installed
 // build, in either sync mode.
 //
 // StorageProviderSyncRootManager.Register is the supported way in: it is a

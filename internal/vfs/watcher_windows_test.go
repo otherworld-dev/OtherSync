@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // --- test fakes -------------------------------------------------------------
@@ -2077,16 +2077,25 @@ func TestWatcherEndToEnd(t *testing.T) {
 	// Create: a brand-new (dirty) file must be uploaded and marked in-sync.
 	p := filepath.Join(root, "a.txt")
 	f.markDirty(p)
-	if err := os.WriteFile(p, []byte("hello"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-rec.uploaded:
-		if got != "a.txt" {
-			t.Fatalf("uploaded %q, want a.txt", got)
+	// Written again until it is noticed: New returns before the watch loop's
+	// first read, and a file made in between is the first reconcile's to find,
+	// which this test turns off.
+	deadline := time.Now().Add(20 * time.Second)
+	for done := false; !done; {
+		if err := os.WriteFile(p, []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("create was not uploaded")
+		select {
+		case got := <-rec.uploaded:
+			if got != "a.txt" {
+				t.Fatalf("uploaded %q, want a.txt", got)
+			}
+			done = true
+		case <-time.After(3 * time.Second): // well past uploadDebounce
+			if time.Now().After(deadline) {
+				t.Fatal("create was not uploaded")
+			}
+		}
 	}
 
 	// Rename: must MOVE on the server, not delete+upload.
@@ -2459,7 +2468,7 @@ func TestPinnedChangeEventHydrates(t *testing.T) {
 	}
 }
 
-// Pins applied while Nimbo wasn't running are met by the reconcile sweep. The
+// Pins applied while OtherSync wasn't running are met by the reconcile sweep. The
 // hook must be asynchronous: Reconcile holds reconMu for the whole pass, and
 // a slow (or stuck) download must not stall every other reconcile consumer.
 func TestReconcileHydratesPinnedFiles(t *testing.T) {
@@ -4220,7 +4229,7 @@ func TestReconcileMovesPlaceholderWithForeignIdentity(t *testing.T) {
 }
 
 // A file that is BOTH dirty and moved (edited, the upload failed, then moved
-// while Nimbo was closed) must be MOVEd on the server, not uploaded at its new
+// while OtherSync was closed) must be MOVEd on the server, not uploaded at its new
 // path: the rescue that uploads stuck-dirty files ran first, so the server kept
 // its copy at the old path — the next pass of the old parent re-created a
 // placeholder for it locally, and the user was left with the file twice.
@@ -5765,7 +5774,7 @@ func TestReconcileStillPopulatesAPlainEmptyDirectory(t *testing.T) {
 // installs) before its first pass, and nothing else poked the watcher at mount
 // time - so after every start the shell's own root fetch won the race, and for
 // that whole interval no reconcile had run at all. Anything added on another
-// device while Nimbo was off waited for it.
+// device while OtherSync was off waited for it.
 func TestWatcherReconcilesOnceAtStart(t *testing.T) {
 	installFakeCf(t)
 	root := t.TempDir()
@@ -6966,7 +6975,7 @@ func TestPinFillFinishesAPartlyFilledFolder(t *testing.T) {
 	}
 }
 
-// Pinning while Nimbo runs: the recursive pin raises an attribute event on
+// Pinning while OtherSync runs: the recursive pin raises an attribute event on
 // the never-opened folder, and that event alone must fill it in, all the way
 // down — a pin is a local change, so no server ETag moves and no reconcile
 // pass would get there. This runs after the first (skip-free) pass, as it

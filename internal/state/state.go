@@ -2,8 +2,8 @@
 // state of every path — in a per-account SQLite database. The baseline is the
 // common ancestor the engine's three-way diff compares remote and local against.
 //
-// It uses the pure-Go modernc.org/sqlite driver (registered as "sqlite") so the
-// project cross-compiles without cgo.
+// It uses the pure-Go modernc.org/sqlite driver, so the project cross-compiles
+// without cgo, except on x86_64 Android (see driver_cgo.go).
 package state
 
 import (
@@ -13,9 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/otherworld/nimbo/internal/engine"
-
-	_ "modernc.org/sqlite"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // Store is a handle to one account's sync-state database.
@@ -90,7 +88,7 @@ CREATE TABLE IF NOT EXISTS scan_checkpoint (
 // resident in RAM (faster warm syncs, larger footprint); false reads from disk per
 // sync (smaller footprint — the default "low memory mode").
 func Open(path, accountID string, cacheBaseline bool) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(driverName, path)
 	if err != nil {
 		return nil, fmt.Errorf("open state db: %w", err)
 	}
@@ -909,6 +907,60 @@ func (s *Store) DeleteBaselineUnder(pairKey, prefix string) error {
 		for _, p := range beneath {
 			delete(m, p)
 		}
+	}
+	return nil
+}
+
+// MoveBaselineUnder renames the baseline row of a folder and of everything in it
+// from from to to, after the server moved the folder. Every row keeps what it
+// recorded, since the content and the file ids are the same; only the folder's
+// own etag is emptied, so the next scan lists the folder once and picks up
+// anything it held on the server that this PC hadn't seen. One transaction: a
+// folder is never recorded half in each place. Rows already under to are
+// dropped first, as leftovers of something no longer there. A single file's row
+// can be renamed too, and keeps its etag.
+func (s *Store) MoveBaselineUnder(pairKey, from, to string) error {
+	from, to = strings.Trim(from, "/"), strings.Trim(to, "/")
+	if from == "" || to == "" || strings.HasPrefix(to+"/", from+"/") || strings.HasPrefix(from+"/", to+"/") {
+		return fmt.Errorf("move baseline: cannot move %q to %q", from, to)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fail := func(err error) error { return fmt.Errorf("move baseline %q to %q: %w", from, to, err) }
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fail(err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	// Ranges and separate statements for the reasons in DeleteBaselineUnder.
+	for _, st := range []struct {
+		q    string
+		args []any
+	}{
+		{`DELETE FROM baseline WHERE account_id = ? AND pair_key = ? AND path = ?`,
+			[]any{s.accountID, pairKey, to}},
+		{`DELETE FROM baseline WHERE account_id = ? AND pair_key = ? AND path >= ? AND path < ?`,
+			[]any{s.accountID, pairKey, to + "/", to + "0"}},
+		{`UPDATE baseline SET path = ?, remote_etag = CASE WHEN is_dir THEN '' ELSE remote_etag END WHERE account_id = ? AND pair_key = ? AND path = ?`,
+			[]any{to, s.accountID, pairKey, from}},
+		{`UPDATE baseline SET path = ? || substr(path, length(?) + 1)
+		   WHERE account_id = ? AND pair_key = ? AND path >= ? AND path < ?`,
+			[]any{to, from, s.accountID, pairKey, from + "/", from + "0"}},
+	} {
+		if _, err := tx.Exec(st.q, st.args...); err != nil {
+			return fail(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	if m, ok := s.cache[pairKey]; ok { // keep the resident copy current
+		for p := range m {
+			if p == to || strings.HasPrefix(p, to+"/") {
+				delete(m, p)
+			}
+		}
+		engine.RemapFolder(m, nil, from, to)
 	}
 	return nil
 }

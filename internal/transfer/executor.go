@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/state"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/state"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // Executor applies an engine plan to the network and filesystem and records the
@@ -53,7 +53,24 @@ type Executor struct {
 	Policy  ConflictPolicy
 	Pending []ConflictInfo
 
-	mu sync.Mutex // guards State writes and stats from transfer goroutines
+	// Relocated names folders that are gone here because their files went to
+	// another folder (old -> new) and could not be moved on the server in one go.
+	// The server's old copy of a file is not deleted while the new one could not
+	// be sent: until then it is the only copy there (Deck d1225).
+	Relocated map[string]string
+	// Unsent are paths the caller left out of the plan although they still have
+	// to be sent (blocked, held, or with the long-transfer lane).
+	Unsent []string
+	// Keep are paths in relocated folders that no folder deletion may take
+	// along: what isn't synced, or isn't known here.
+	Keep []string
+	// Skipped are the server deletions a run left out. They are unfinished: the
+	// folders around them must be listed again.
+	Skipped []string
+
+	folded map[string][]string // Remote's paths by lower case (otherCapitals)
+
+	mu sync.Mutex // guards State writes, stats and Unsent from transfer goroutines
 }
 
 // newestChoice picks the side with the more recent modification time for an
@@ -153,6 +170,7 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 		e.report(a, err)
 		if err != nil {
 			slog.Debug("mkdir-remote failed", "path", a.Path, "err", err) // see recordActionResult for the user-facing log
+			e.markUnsent(a.Path)
 			stats.Failed++
 			continue
 		}
@@ -160,11 +178,15 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 	}
 
 	// 2. Moves/renames (cheap — no re-transfer).
+	var unmoved []string // still under their old name on the server
 	for _, a := range moves {
 		err := e.applyMove(ctx, a)
 		e.report(a, err)
 		if err != nil {
 			slog.Error("move failed", "kind", a.Kind, "from", a.Path, "to", a.Dest, "err", err)
+			if a.Kind == engine.ActMoveRemote {
+				unmoved = append(unmoved, a.Path)
+			}
 			stats.Failed++
 			continue
 		}
@@ -179,6 +201,7 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 		if e.Policy == PolicyAsk || e.Policy == PolicyNewest {
 			info, merged, err := e.classifyConflict(ctx, a)
 			if err != nil {
+				e.markUnsent(a.Path)
 				e.report(a, err)
 				var inUse *InUseError
 				if errors.As(err, &inUse) {
@@ -195,13 +218,20 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 			}
 			if e.Policy == PolicyAsk {
 				e.Pending = append(e.Pending, info) // defer to the user
+				e.markUnsent(a.Path)
 				continue
 			}
 			// PolicyNewest: auto-resolve an edited file to its newer side; for
 			// delete/type conflicts fall back to the safe keep-both path.
+			// The same when the server's would win in a relocated folder: two files
+			// that met under one name, where the older one has no other copy.
+			c := ChoiceKeepBoth
 			if info.Kind == "edited" {
-				c := e.newestChoice(ctx, a)
+				c = e.newestChoice(ctx, a)
+			}
+			if c == ChoiceKeepLocal || (c == ChoiceKeepRemote && !e.relocated(a.Path)) {
 				if err := e.ApplyChoice(ctx, a.Path, c); err != nil {
+					e.markUnsent(a.Path)
 					e.report(a, err)
 					slog.Error("keep-newest resolution failed", "path", a.Path, "err", err)
 					stats.Failed++
@@ -215,6 +245,7 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 		outcome, err := e.resolveConflict(ctx, a)
 		e.report(a, err)
 		if err != nil {
+			e.markUnsent(a.Path)
 			slog.Error("conflict resolution failed", "path", a.Path, "err", err)
 			stats.Failed++
 			continue
@@ -231,7 +262,46 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 
 	// 5. Deletions, children before parents.
 	sortByPathDesc(deletes)
+	unmoved = append(unmoved, e.unsentOldNames()...)
+	same, err := e.unsentElsewhere(deletes)
+	if err != nil {
+		return stats, err
+	}
+	needed := newPathSet(append(unmoved, same...))
+	inUse := newPathSet(append(stillInUse(actions), e.Unsent...))
+	keep := newPathSet(e.Keep)
 	for _, a := range deletes {
+		if a.Kind == engine.ActDeleteRemote {
+			switch {
+			case e.otherCapitals(a.Path):
+				// It looks gone here because the one item this disk has for both
+				// names is listed under the other.
+				slog.Warn("not deleting: the server has two names that are one item here", "path", a.Path)
+				e.Skipped = append(e.Skipped, a.Path)
+				continue
+			case needed.overlaps(a.Path):
+				slog.Warn("keeping the server's old copy: its new place has not been accepted yet", "path", a.Path)
+				e.Skipped = append(e.Skipped, a.Path)
+				continue // its row stays, so a later pass plans it again
+			case inUse.above[a.Path]:
+				slog.Info("not deleting a folder yet: something in it still syncs", "path", a.Path)
+				e.Skipped = append(e.Skipped, a.Path)
+				continue
+			case keep.overlaps(a.Path):
+				// Without its row the folder counts as the server's again, and
+				// comes back here empty, holding what isn't synced.
+				slog.Info("keeping a folder on the server: it holds something that isn't synced", "path", a.Path)
+				e.Skipped = append(e.Skipped, a.Path)
+				if err := e.deleteBaseline(a.Path); err != nil {
+					return stats, err
+				}
+				continue
+			}
+		}
+		if a.Kind == engine.ActDeleteLocal && e.otherCapitals(a.Path) {
+			slog.Warn("not deleting: the server has it under other capitals, and here the two names are one item", "path", a.Path)
+			continue
+		}
 		err := e.applyDelete(ctx, a)
 		e.report(a, err)
 		if err != nil {
@@ -249,13 +319,165 @@ func (e *Executor) Run(ctx context.Context, actions []engine.Action) (Stats, err
 	return stats, nil
 }
 
+func (e *Executor) markUnsent(rel string) {
+	e.mu.Lock()
+	e.Unsent = append(e.Unsent, rel)
+	e.mu.Unlock()
+}
+
+// unsentOldNames is where the server still holds what this run could not send:
+// each unsent path in a relocated folder under its name in the old one. A file
+// set aside as a conflicted copy also counts under the name it had.
+func (e *Executor) unsentOldNames() []string {
+	var out []string
+	for from, to := range e.Relocated {
+		for _, u := range e.Unsent {
+			switch {
+			case u == to || strings.HasPrefix(to, u+"/"):
+				out = append(out, from) // the new folder itself, or one above it
+			case strings.HasPrefix(u, to+"/"):
+				out = append(out, from+u[len(to):], from+StripConflictMarkers(u[len(to):]))
+			}
+		}
+	}
+	return out
+}
+
+// relocated reports whether rel is in the new place of a relocated folder.
+func (e *Executor) relocated(rel string) bool {
+	for _, to := range e.Relocated {
+		if strings.HasPrefix(rel, to+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// unsentElsewhere picks the files about to be deleted on the server that look
+// moved to a path this run could not send: the same name, size and modified
+// time. Relocated is not saved, so after a restart this is what still knows
+// that the server's old copy is the only one it has.
+func (e *Executor) unsentElsewhere(deletes []engine.Action) ([]string, error) {
+	type file struct {
+		name  string
+		size  int64
+		mtime int64
+	}
+	unsent := make(map[file]bool)
+	for _, u := range e.Unsent {
+		if fi, err := os.Stat(e.localPath(u)); err == nil && !fi.IsDir() {
+			unsent[file{StripConflictMarkers(path.Base(u)), fi.Size(), fi.ModTime().UnixNano()}] = true
+		}
+	}
+	if len(unsent) == 0 {
+		return nil, nil
+	}
+	var gone []string
+	for _, a := range deletes {
+		if a.Kind == engine.ActDeleteRemote {
+			gone = append(gone, a.Path)
+		}
+	}
+	rows, err := e.State.LoadBaselinePaths(e.PairKey, gone)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for p, b := range rows {
+		if !b.IsDir && unsent[file{StripConflictMarkers(path.Base(p)), b.LocalSize, b.LocalMTimeNanos}] {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// otherCapitals reports whether the server has rel under a name that differs only
+// in capitals and leads to the same item on this disk. Deleting rel would then
+// delete what the server still has.
+func (e *Executor) otherCapitals(rel string) bool {
+	if e.folded == nil {
+		e.folded = make(map[string][]string, len(e.Remote))
+		for p := range e.Remote {
+			e.folded[strings.ToLower(p)] = append(e.folded[strings.ToLower(p)], p)
+		}
+	}
+	fi, err := os.Lstat(e.localPath(rel))
+	if err != nil {
+		return false
+	}
+	for _, p := range e.folded[strings.ToLower(rel)] {
+		if p == rel {
+			continue
+		}
+		if o, err := os.Lstat(e.localPath(p)); err == nil && os.SameFile(fi, o) {
+			return true
+		}
+	}
+	return false
+}
+
+// stillInUse lists where a plan puts or settles something. A folder around one of
+// these is not deleted in the same pass, or the deletion takes it along.
+func stillInUse(actions []engine.Action) []string {
+	var out []string
+	for _, a := range actions {
+		switch a.Kind {
+		case engine.ActDownload, engine.ActUpload, engine.ActConflict, engine.ActCreateLocalDir, engine.ActCreateRemoteDir:
+			out = append(out, a.Path)
+		case engine.ActMoveLocal, engine.ActMoveRemote:
+			out = append(out, a.Dest)
+		}
+	}
+	return out
+}
+
+// pathSet answers whether a path is, holds or is inside one of a set of paths,
+// at the cost of the path's depth.
+type pathSet struct{ in, above map[string]bool }
+
+func newPathSet(paths []string) pathSet {
+	s := pathSet{make(map[string]bool, len(paths)), make(map[string]bool)}
+	for _, p := range paths {
+		s.in[p] = true
+		for d := parentOf(p); d != "" && !s.above[d]; d = parentOf(d) {
+			s.above[d] = true
+		}
+	}
+	return s
+}
+
+func (s pathSet) overlaps(p string) bool {
+	if len(s.in) == 0 {
+		return false
+	}
+	if s.above[p] {
+		return true
+	}
+	for ; p != ""; p = parentOf(p) {
+		if s.in[p] {
+			return true
+		}
+	}
+	return false
+}
+
+func parentOf(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[:i]
+	}
+	return ""
+}
+
 // runTransfers downloads/uploads with a bounded worker pool.
 func (e *Executor) runTransfers(ctx context.Context, transfers []engine.Action, stats *Stats) {
 	sem := make(chan struct{}, e.Workers)
 	var wg sync.WaitGroup
 	for _, a := range transfers {
 		if ctx.Err() != nil {
-			break
+			if a.Kind == engine.ActUpload {
+				e.markUnsent(a.Path)
+			}
+			continue // stopped: none of the rest is sent
 		}
 		wg.Add(1)
 		sem <- struct{}{}
@@ -267,6 +489,9 @@ func (e *Executor) runTransfers(ctx context.Context, transfers []engine.Action, 
 			}
 			err := e.applyTransfer(ctx, a)
 			e.report(a, err)
+			if err != nil && a.Kind == engine.ActUpload {
+				e.markUnsent(a.Path)
+			}
 			if errors.Is(err, ErrUploadInProgress) {
 				// Another pass is sending this file right now and reports the
 				// outcome itself; if it fails, the file is still changed and the

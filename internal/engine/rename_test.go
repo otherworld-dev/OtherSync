@@ -1,6 +1,9 @@
 package engine
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // TestCoalesce_RemoteRename: a file moved on the server (same oc:fileid at the
 // new path) should become a single MoveLocal, not delete+download.
@@ -170,4 +173,28 @@ func TestCoalesce_RemoteRenameNeverOntoAnExistingPath(t *testing.T) {
 
 func localFile(path string, size int64) LocalState {
 	return LocalState{Path: path, Size: size, MTime: t0}
+}
+
+// The old path's delete goes with the move, whichever of the two names sorts
+// first. When the old one did, its delete was planned beside the move.
+func TestAMovedFileIsNotDeletedToo(t *testing.T) {
+	for _, names := range [][2]string{{"a/x.txt", "b/x.txt"}, {"b/x.txt", "a/x.txt"}} {
+		old, now := names[0], names[1]
+		base := map[string]BaselineState{old: {Path: old, RemoteETag: "e", RemoteFileID: "1", LocalSize: 3, ContentSHA1: "aa"}}
+		hash := func(string) (string, error) { return "aa", nil }
+
+		local := map[string]LocalState{now: {Path: now, Size: 3}}
+		remote := map[string]RemoteState{old: {Path: old, ETag: "e", FileID: "1", Size: 3}}
+		got := CoalesceRenames(Diff(base, remote, local), base, remote, local, hash)
+		if len(got) != 1 || got[0].Kind != ActMoveRemote {
+			t.Errorf("%s -> %s here: %+v", old, now, got)
+		}
+
+		local = map[string]LocalState{old: {Path: old, Size: 3, MTime: time.Unix(0, 0)}}
+		remote = map[string]RemoteState{now: {Path: now, ETag: "e", FileID: "1", Size: 3}}
+		got = CoalesceRenames(Diff(base, remote, local), base, remote, local, nil)
+		if len(got) != 1 || got[0].Kind != ActMoveLocal {
+			t.Errorf("%s -> %s on the server: %+v", old, now, got)
+		}
+	}
 }

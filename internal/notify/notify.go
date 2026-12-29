@@ -9,7 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // enabled gates all desktop toasts (both Nextcloud notifications and the

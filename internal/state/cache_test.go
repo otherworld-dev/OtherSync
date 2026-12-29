@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // TestBaselineNoCacheQueries exercises the default low-memory path: every read

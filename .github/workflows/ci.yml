@@ -1,4 +1,4 @@
-# Builds and tests Nimbo on every push to GitHub. Three independent jobs:
+# Builds and tests OtherSync on every push to GitHub. Three independent jobs:
 # windows (the product), linux (core + CLI + GUI build), android (the app).
 name: CI
 
@@ -48,18 +48,18 @@ jobs:
         run: go test ./...
 
       - name: Build CLI
-        run: go build -o bin/nimbo.exe ./cmd/nimbo
+        run: go build -o bin/othersync.exe ./cmd/othersync
 
       - name: Build GUI
         env:
           CGO_ENABLED: "1"
-        run: go build -ldflags "-H windowsgui" -o bin/nimbo-gui.exe ./cmd/nimbo-gui
+        run: go build -ldflags "-H windowsgui" -o bin/nimbo-gui.exe ./cmd/othersync-gui
 
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: cmd/nimbo-gui/frontend/package-lock.json
+          cache-dependency-path: cmd/othersync-gui/frontend/package-lock.json
 
       - name: Install wails3 (the version go.mod uses)
         shell: bash
@@ -83,18 +83,24 @@ jobs:
       # Everything that builds on Linux; Windows-only packages drop out by
       # build tag. The GUI is covered by the build step below, not tests.
       - name: Vet
-        run: go vet -unsafeptr=false ./internal/... ./cmd/nimbo ./mobile
+        run: go vet -unsafeptr=false ./internal/... ./cmd/othersync ./mobile
 
       - name: Test
-        run: go test ./internal/... ./cmd/nimbo ./mobile
+        run: go test ./internal/... ./cmd/othersync ./mobile
+
+      # The SQLite driver x86_64 Android uses, against the same tests.
+      - name: Test the state store with the cgo SQLite driver
+        env:
+          CGO_ENABLED: "1"
+        run: go test -tags cgosqlite ./internal/state
 
       - name: Build CLI
         env:
           CGO_ENABLED: "0"
-        run: go build -o bin/nimbo ./cmd/nimbo
+        run: go build -o bin/othersync ./cmd/othersync
 
       # GTK4 + WebKitGTK 6.0, as packaging/linux/README.md says. A build
-      # check only: the Linux GUI still crashes as its windows load.
+      # check only: nothing here starts the GUI.
       - name: GUI dependencies
         run: |
           sudo apt-get update
@@ -103,7 +109,7 @@ jobs:
       - name: Build GUI
         env:
           CGO_ENABLED: "1"
-        run: go build -o bin/nimbo-gui ./cmd/nimbo-gui
+        run: go build -o bin/nimbo-gui ./cmd/othersync-gui
 
   android:
     runs-on: ubuntu-latest
@@ -130,12 +136,13 @@ jobs:
           gomobile init
 
       # Same flags as android/scripts/build-core.ps1 — keep the two in step.
-      # arm64 only, like the debug APK.
+      # Both ABIs the app ships; x86_64 has its own SQLite driver, so it can
+      # break on its own.
       - name: Build the Go core (.aar)
         run: >-
-          gomobile bind -target android/arm64 -androidapi 26 -javapkg dev.otherworld
+          gomobile bind -target android/arm64,android/amd64 -androidapi 26 -javapkg dev.otherworld
           -ldflags=-extldflags=-Wl,-z,max-page-size=16384
-          -o android/core/nimbo-core.aar ./mobile
+          -o android/core/othersync-core.aar ./mobile
 
       - name: Unit tests and debug builds (both flavours)
         working-directory: android

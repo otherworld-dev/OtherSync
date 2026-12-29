@@ -1,6 +1,7 @@
 # Binaries
 /bin/
 /nimbo
+/othersync
 /nimbo-gui
 *.exe
 *.exe~

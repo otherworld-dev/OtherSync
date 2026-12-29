@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/state"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/state"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // brieflyLocked serves content, with its checksum, after answering 423 to the

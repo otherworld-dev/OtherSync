@@ -5,7 +5,7 @@ package vfs
 import (
 	"context"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // Adopting an existing folder is a no-op outside Windows: it exists to integrate
@@ -65,6 +65,7 @@ type ApplyResult struct {
 type AdoptOps struct {
 	Upload func(rel, remoteRel string) error
 	Log    func(format string, args ...any)
+	Stop   func() bool
 }
 
 // Unfinished returns an empty plan off Windows.

@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brand"
 )
 
 const desktopName = "nimbo.desktop"

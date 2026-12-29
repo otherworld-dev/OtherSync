@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // StaleLockAge is how old another person's lock has to be before the file's
@@ -15,7 +15,7 @@ import (
 // the file open right now, which is what a lock usually means.
 const StaleLockAge = time.Hour
 
-// CanUnlock reports whether login may clear this lock from Nimbo (#733).
+// CanUnlock reports whether login may clear this lock from OtherSync (#733).
 //
 // Nextcloud lets a file's owner clear anyone's lock on it, and that is the only
 // way a user on a hosted server without occ can free a lock the official client
@@ -45,7 +45,7 @@ func (e *Engine) UnlockStale(ctx context.Context, localDir, rel string) error {
 }
 
 func (e *Engine) unlockStale(ctx context.Context, cl staleUnlocker, localDir, rel string, now time.Time) error {
-	login := e.Account.LoginName
+	login := e.Account.DAVUser() // a file's owner and a lock's owner are user IDs
 	f, ok := e.lockedEntry(localDir, rel)
 	if !ok {
 		return nil // already gone from the list: nothing left to clear

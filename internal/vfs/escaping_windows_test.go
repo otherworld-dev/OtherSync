@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 // escHtaccess is a stand-in for engine.Escaper.Encode covering the one opted-in
@@ -547,4 +547,84 @@ func TestWriteBackReportsACollisionAgainAfterTheFileWasRenamedAway(t *testing.T)
 	if got := rec.reportsOf("upload"); len(got) != 2 || got[1].err == nil {
 		t.Fatalf("reports = %+v, want the new file's collision reported as well", got)
 	}
+}
+
+// Windows asks for the root's contents again after every connect. A disguised
+// file that is already in the folder must not be handed out a second time under
+// the server's name for it.
+func TestPlainTwin(t *testing.T) {
+	root := t.TempDir()
+	if got := PlainTwin(root, ".htaccess.nimboesc", decHtaccess); got != "" {
+		t.Fatalf("no local file yet, got %q", got)
+	}
+	own := filepath.Join(root, ".htaccess")
+	if err := os.WriteFile(own, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := PlainTwin(root, ".htaccess.nimboesc", decHtaccess); got != own {
+		t.Fatalf("got %q, want %q", got, own)
+	}
+	if got := PlainTwin(root, ".htaccess", decHtaccess); got != "" {
+		t.Fatalf("a file under its own name is no double, got %q", got)
+	}
+	if got := PlainTwin(root, ".htaccess.nimboesc", nil); got != "" {
+		t.Fatalf("disguising off, got %q", got)
+	}
+}
+
+// doubledHtaccess is a folder an older version left with both entries.
+func doubledHtaccess(t *testing.T) (f *fakeCf, w *Watcher, rec *recorder, own, double string) {
+	t.Helper()
+	f = installFakeCf(t)
+	root := t.TempDir()
+	own, double = filepath.Join(root, ".htaccess"), filepath.Join(root, ".htaccess.nimboesc")
+	for _, p := range []string{own, double} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.setIdentity(p, ".htaccess.nimboesc")
+	}
+	rec = newRecorder()
+	rec.listing[""] = []cfapi.PlaceholderInfo{phAt(".htaccess.nimboesc", false, "e-ht", "f-ht")}
+	rec.baselines[".htaccess.nimboesc"] = "e-ht"
+	w = bareWatcher(root, escapingOps(rec))
+	t.Cleanup(w.cancel)
+	return f, w, rec, own, double
+}
+
+func TestReconcileRemovesTheSecondEntryOfADisguisedFile(t *testing.T) {
+	_, w, rec, own, double := doubledHtaccess(t)
+
+	w.Reconcile()
+	w.handleChange(double) // the event our own remove raises
+
+	if _, err := os.Stat(double); !os.IsNotExist(err) {
+		t.Fatal("the second entry is still there")
+	}
+	if _, err := os.Stat(own); err != nil {
+		t.Fatal("the real file went with it")
+	}
+	if len(rec.deletes) != 0 {
+		t.Fatalf("deleted %v on the server", rec.deletes)
+	}
+}
+
+// Anything that might be a file of its own, or hold an edit, stays.
+func TestReconcileKeepsASecondEntryThatMayBeItsOwnFile(t *testing.T) {
+	t.Run("edited", func(t *testing.T) {
+		f, w, _, _, double := doubledHtaccess(t)
+		f.markDirty(double)
+		w.Reconcile()
+		if _, err := os.Stat(double); err != nil {
+			t.Fatal("an edited file was removed")
+		}
+	})
+	t.Run("the other is a new file", func(t *testing.T) {
+		f, w, _, own, double := doubledHtaccess(t)
+		f.markPlain(own)
+		w.Reconcile()
+		if _, err := os.Stat(double); err != nil {
+			t.Fatal("the only copy of the server's file was removed")
+		}
+	})
 }

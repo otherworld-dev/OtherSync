@@ -167,3 +167,11 @@ func TestFileStem(t *testing.T) {
 		t.Errorf("stock FileStem = %q, want othersync", got)
 	}
 }
+
+// The updater asks for apiBase + "/releases"; a static host answers a doubled
+// slash with a 404.
+func TestSanitizeTrimsAPIBase(t *testing.T) {
+	if got := sanitize(Brand{APIBase: "https://downloads.example.com/acme/"}).APIBase; got != "https://downloads.example.com/acme" {
+		t.Errorf("APIBase = %q", got)
+	}
+}

@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/activity"
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/activity"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // An upload is put off (transfer.InUseError) while another program still has

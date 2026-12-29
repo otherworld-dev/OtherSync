@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/policy"
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/policy"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // EscapedExtensions returns the file extensions currently opted in to

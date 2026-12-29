@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 // cmdLimit views or sets bandwidth limits (KiB/s; 0 = unlimited).
 //
-//	nimbo limit                 show current limits
-//	nimbo limit up <kbps>       set upload limit
-//	nimbo limit down <kbps>     set download limit
-//	nimbo limit up <k> down <k> set both
-//	nimbo limit none            remove all limits
+//	othersync limit                 show current limits
+//	othersync limit up <kbps>       set upload limit
+//	othersync limit down <kbps>     set download limit
+//	othersync limit up <k> down <k> set both
+//	othersync limit none            remove all limits
 func cmdLimit(_ context.Context, args []string) error {
 	d, err := dirs()
 	if err != nil {

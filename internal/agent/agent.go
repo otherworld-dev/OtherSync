@@ -26,20 +26,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/account"
-	"github.com/otherworld/nimbo/internal/activity"
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/notify"
-	"github.com/otherworld/nimbo/internal/policy"
-	"github.com/otherworld/nimbo/internal/push"
-	"github.com/otherworld/nimbo/internal/state"
-	"github.com/otherworld/nimbo/internal/syncguard"
-	"github.com/otherworld/nimbo/internal/transfer"
-	"github.com/otherworld/nimbo/internal/transport"
-	"github.com/otherworld/nimbo/internal/watch"
+	"github.com/otherworld-dev/othersync/internal/account"
+	"github.com/otherworld-dev/othersync/internal/activity"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/notify"
+	"github.com/otherworld-dev/othersync/internal/policy"
+	"github.com/otherworld-dev/othersync/internal/push"
+	"github.com/otherworld-dev/othersync/internal/state"
+	"github.com/otherworld-dev/othersync/internal/syncguard"
+	"github.com/otherworld-dev/othersync/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/watch"
 )
 
 // Pair binds a local directory to a remote folder (files-root-relative; "" is
@@ -68,7 +68,9 @@ type Engine struct {
 	// reloaded at the top of every sync pass (see ensurePair). A nil pointer
 	// means the state could not be READ — distinct from an empty set, which
 	// means "nothing is frozen". See guardStateUnavailable.
-	guard atomic.Pointer[config.GuardStates]
+	guard      atomic.Pointer[config.GuardStates]
+	linksNoted sync.Map   // pair key -> the links last logged as not synced (links.go)
+	stops      guardStops // passes a data-loss guard refused (guardstop.go)
 	// pairGate holds folders back from syncing (see SetPairGate).
 	pairGate atomic.Pointer[func(localDir string) string]
 
@@ -106,6 +108,7 @@ type Engine struct {
 	busyMu       sync.Mutex
 	busy         map[string]string        // absolute path -> pair-relative: uploads waiting on a program (inuse.go)
 	watchDone    map[string]chan struct{} // key -> closed when the watcher goroutine exits (for a synchronous, drained stop)
+	watchAgain   map[string]bool          // key -> start its watcher once the old one's goroutine has exited (see startWatcher)
 
 	// Per-pair sync health (see pairhealth.go). Lazily created so a zero-value
 	// Engine — constructed before Run — works without setup.
@@ -126,6 +129,13 @@ type Engine struct {
 	// data-loss bug (a mid-move folder read as mass server deletions) structurally
 	// impossible, instead of something we only guard against after the fact.
 	moveExcl sync.RWMutex
+
+	// Folders moved on this PC whose move isn't settled, by pair key and old
+	// path (foldermove.go).
+	folderMu    sync.Mutex
+	folderHolds map[string]map[string]folderHold
+	// Hashes of files in them, by pair key (folderHash).
+	folderHashes map[string]map[fileVersion]string
 
 	blockedMu   sync.Mutex
 	blocked     map[string][]engine.Blocked // key = pair LocalDir
@@ -355,6 +365,17 @@ func NewEngineFor(ctx context.Context, accountID string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The DAV paths name the user ID, not the login (GitHub #41). If the
+	// lookup fails the login name stays in use, which is right for most
+	// accounts; it is asked again at the next start.
+	if id, err := client.ResolveUserID(ctx); err != nil {
+		slog.Warn("could not look up the user ID; using the login name", "account", acc.LoginName, "err", err)
+	} else {
+		acc.UserID = id
+		if id != acc.LoginName {
+			slog.Info("account signs in with a login that is not its user ID", "login", acc.LoginName, "userID", id)
+		}
+	}
 	names := append(append([]string{}, caps.Files.ForbiddenFilenames...), caps.Files.BlacklistedFiles...)
 	var allowed, escapeExts []string
 	if s, serr := d.LoadSettings(); serr == nil {
@@ -449,7 +470,7 @@ func (e *Engine) PushAvailable() bool { return e.caps.NotifyPush != nil }
 
 // LockingAvailable reports whether the server has the files_lock app, which the
 // whole file-locking feature is gated on. Capabilities are fetched once at
-// sign-in, so an admin installing the app while Nimbo runs is not noticed until
+// sign-in, so an admin installing the app while OtherSync runs is not noticed until
 // restart — the same caveat that already applies to notify_push.
 func (e *Engine) LockingAvailable() bool {
 	return e.caps != nil && e.caps.Files.Locking != ""
@@ -529,6 +550,23 @@ func (e *Engine) RestoreVersion(ctx context.Context, href string) error {
 // path — used to find the fileid for version history.
 func (e *Engine) StatRemote(ctx context.Context, remotePath string) (transport.Entry, bool, error) {
 	return e.client.Stat(ctx, remotePath)
+}
+
+// FolderSizes returns the size of everything inside each folder directly in
+// remotePath, by path. One listing: the server keeps the totals. A folder it
+// hasn't worked out yet is left out.
+func (e *Engine) FolderSizes(ctx context.Context, remotePath string) (map[string]int64, error) {
+	entries, err := e.client.PacedPropFind(ctx, remotePath, 1)
+	if err != nil {
+		return nil, err
+	}
+	sizes := map[string]int64{}
+	for _, en := range entries {
+		if p := strings.Trim(en.Path, "/"); en.IsDir && en.Size >= 0 && p != strings.Trim(remotePath, "/") {
+			sizes[p] = en.Size
+		}
+	}
+	return sizes, nil
 }
 
 // OpenRange streams up to length bytes starting at offset in a remote file —
@@ -872,7 +910,7 @@ func (e *Engine) EnableStatusIcons(dir, displayName, iconPath string) error {
 func (e *Engine) DisableStatusIcons(dir string) { e.statusIcons.disable(dir) }
 
 // TakeLock locks a remote path on the server so other people are told the file
-// is in use. Nimbo owns the lock's whole lifetime from here — see lockMgr.
+// is in use. OtherSync owns the lock's whole lifetime from here — see lockMgr.
 func (e *Engine) TakeLock(ctx context.Context, remotePath string) error {
 	if !e.LockingAvailable() {
 		return fmt.Errorf("this server doesn't have the Files Lock app")
@@ -893,7 +931,7 @@ func (e *Engine) ReleaseAllLocks(ctx context.Context) (int, error) {
 	return e.lockMgr.releaseAll(ctx)
 }
 
-// HeldLocks lists the locks Nimbo currently holds for this account.
+// HeldLocks lists the locks OtherSync currently holds for this account.
 func (e *Engine) HeldLocks() []config.HeldLock { return e.lockMgr.list() }
 
 // lockHeartbeat is how often we re-assert the locks we hold. Re-locking is the
@@ -1713,13 +1751,24 @@ func (e *Engine) StoredBaseDir() string {
 	return s.BaseDir
 }
 
-// SetBaseDir persists this account's local base directory. A recorded
-// virtual-files root for a different folder is dropped with it: the account's
-// folder has changed, so the next mount must use the new one.
+// SetBaseDir persists this account's local base directory, and nothing else.
 func (e *Engine) SetBaseDir(dir string) error {
+	return e.dirs.UpdateAccountState(func(s *config.AccountState) { s.BaseDir = dir })
+}
+
+// ChooseFolder is SetBaseDir for a folder the user picks. A recorded
+// virtual-files root for a different folder is dropped with it, so the next
+// mount uses the new one. Not while the account is on live files: a root still
+// recorded then holds virtual files, and is what keeps its folders from syncing
+// until those are gone.
+func (e *Engine) ChooseFolder(dir string) error {
+	mode, err := e.dirs.AccountSyncMode()
+	if err != nil {
+		return err
+	}
 	return e.dirs.UpdateAccountState(func(s *config.AccountState) {
 		s.BaseDir = dir
-		if s.OnDemandRoot != "" && !strings.EqualFold(filepath.Clean(s.OnDemandRoot), filepath.Clean(dir)) {
+		if mode != config.ModeLive && s.OnDemandRoot != "" && !strings.EqualFold(filepath.Clean(s.OnDemandRoot), filepath.Clean(dir)) {
 			s.OnDemandRoot = ""
 		}
 	})
@@ -2444,7 +2493,7 @@ func (e *Engine) localPathsForRemote(remote string) []string {
 // presenceLoop keeps the user's Nextcloud presence dot "online" while the
 // engine runs. Without heartbeats the server decays a user to offline within
 // minutes of their last web/app activity — which made accounts that only run
-// Nimbo look offline to everyone despite syncing happily. The official client
+// OtherSync look offline to everyone despite syncing happily. The official client
 // heartbeats the same way. Best-effort: servers without the user_status app
 // just error quietly.
 func (e *Engine) presenceLoop(ctx context.Context) {
@@ -2915,12 +2964,16 @@ func (e *Engine) SetStatusFunc(f func(string)) { e.onStatus = f }
 
 func (e *Engine) status(s string) {
 	if s == "Up to date" {
-		if w := e.laneStatus(); w != "" {
+		if w := e.guardStatus(); w != "" {
+			s = w // a guard still has a folder stopped or paused (guardstop.go)
+		} else if w := e.laneStatus(); w != "" {
 			s = w // large files still transferring outside the pass (lanejobs.go)
 		} else if w := e.busyStatus(); w != "" {
 			s = w // an upload is still waiting on a program (see inuse.go)
 		} else if w := e.heldDamagedStatus(); w != "" {
 			s = w // a local edit is held back by a damaged server copy (damaged.go)
+		} else if w := e.folderStatus(); w != "" {
+			s = w // a folder's move hasn't gone through yet (foldermove.go)
 		}
 	}
 	e.diagMu.Lock()
@@ -3244,7 +3297,11 @@ func (e *Engine) ensurePair(ctx context.Context, p Pair) error {
 }
 
 // computePlan scans both sides, diffs against the baseline, and coalesces renames.
-func (e *Engine) computePlan(ctx context.Context, st *state.Store, p Pair) ([]engine.Action, map[string]engine.RemoteState, map[string]engine.BaselineState, error) {
+//
+// With moves set, folders that moved on this PC are first moved on the server,
+// and moves says what was done; nil only looks (Plan), and shows such a folder
+// as its files.
+func (e *Engine) computePlan(ctx context.Context, st *state.Store, p Pair, moves *folderMoves) ([]engine.Action, map[string]engine.RemoteState, map[string]engine.BaselineState, error) {
 	pk := PairKey(p.LocalDir, p.RemoteRoot)
 	// Narrate the stages. On a big change batch the scan alone runs for minutes,
 	// and one flat "Scanning…" for all of it is indistinguishable from a hang.
@@ -3282,15 +3339,32 @@ func (e *Engine) computePlan(ctx context.Context, st *state.Store, p Pair) ([]en
 	}
 	e.scanPhase("Checking your files…")
 	e.scanTickCountFor(pk, "local", 0, "")
-	local, err := engine.LocalScanProgress(p.LocalDir, "", func(files int) {
+	local, links, err := engine.LocalScanLinks(p.LocalDir, "", func(files int) {
 		e.scanTickCountFor(pk, "local", files, "")
 		e.scanTick("Checking your files… " + commas(files))
 	})
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("local scan: %w", err)
 	}
+	e.noteLinks(p, links)
+	ig.AddExact(links...)
 	ig.FilterLocal(local)
 	ig.FilterRemote(remote)
+
+	if moves != nil {
+		fm, err := e.moveFolders(ctx, st, &p, base, remote, local)
+		*moves = fm
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if _, _, err := e.takeServerCapitals(st, &p, base, remote, local); err != nil {
+			return nil, nil, nil, err
+		}
+		ig = e.ignoreFor(p) // folders may have changed names in the maps, excludes too
+		ig.AddExact(links...)
+		ig.FilterLocal(local)
+		ig.FilterRemote(remote)
+	}
 
 	e.scanPhase("Comparing changes…")
 	e.scanTickCountFor(pk, "compare", 0, "")
@@ -3305,6 +3379,9 @@ func (e *Engine) computePlan(ctx context.Context, st *state.Store, p Pair) ([]en
 	e.scanTickCountFor(pk, "moves", 0, "")
 	hashed := 0
 	hashLocal := func(rel string) (string, error) {
+		if e.inHeld(pk, rel) {
+			return "", errors.New("its folder waits") // left out of the plan anyway
+		}
 		hashed++
 		e.scanTickCountFor(pk, "moves", hashed, "")
 		e.scanTick("Matching moved files… " + commas(hashed))
@@ -3325,7 +3402,7 @@ func (e *Engine) computePlan(ctx context.Context, st *state.Store, p Pair) ([]en
 func (e *Engine) computePlanScoped(ctx context.Context, st *state.Store, p Pair, scope string) ([]engine.Action, map[string]engine.RemoteState, map[string]engine.BaselineState, error) {
 	scope = strings.Trim(scope, "/")
 	if scope == "" {
-		return e.computePlan(ctx, st, p)
+		return e.computePlan(ctx, st, p, nil)
 	}
 	spk := PairKey(p.LocalDir, p.RemoteRoot)
 	e.scanTickCountFor(spk, "server", 0, scope)
@@ -3351,10 +3428,15 @@ func (e *Engine) computePlanScoped(ctx context.Context, st *state.Store, p Pair,
 		return nil, nil, nil, fmt.Errorf("remote scan: %w", err)
 	}
 	remote := addScopePrefix(subRemote, scope)
-	local, err := engine.LocalScanScoped(p.LocalDir, scope)
+	local, links, err := engine.LocalScanLinks(p.LocalDir, scope, nil)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("local scan: %w", err)
 	}
+	if _, _, err := e.takeServerCapitals(st, &p, base, remote, local); err != nil {
+		return nil, nil, nil, err
+	}
+	ig = e.ignoreFor(p)
+	ig.AddExact(links...)
 	ig.FilterLocal(local)
 	ig.FilterRemote(remote)
 
@@ -3500,7 +3582,7 @@ func (e *Engine) Plan(ctx context.Context, p Pair) ([]engine.Action, error) {
 	if err != nil {
 		return nil, err
 	}
-	actions, _, _, err := e.computePlan(ctx, st, p)
+	actions, _, _, err := e.computePlan(ctx, st, p, nil)
 	return actions, err
 }
 
@@ -3581,15 +3663,17 @@ func (e *Engine) SyncOnce(ctx context.Context, p Pair) (stats transfer.Stats, er
 	// A full pass scans both trees before any transfer; on a large sync the
 	// discovery alone takes minutes, so surface it rather than looking idle.
 	e.status("Scanning…")
-	actions, remote, base, err := e.computePlan(ctx, st, p)
+	var moves folderMoves
+	actions, remote, base, err := e.computePlan(ctx, st, p, &moves)
+	cloneStats = cloneStats.Plus(moves.stats())
 	if err != nil {
 		e.noteScanFailure(ctx, err)
-		return transfer.Stats{}, err
+		return cloneStats, err
 	}
 	planStats, err := e.applyPlan(ctx, st, p, actions, remote, base, true) // full reconcile
 	e.relistEnd(st, pk, p, relisting, planStats, err)
-	// cloneStats is non-zero only when this pass also ran a clone first, so the
-	// caller sees one set of totals for the whole pass.
+	// cloneStats is non-zero only when this pass also ran a clone or moved folders
+	// on the server first, so the caller sees one set of totals for the whole pass.
 	return cloneStats.Plus(planStats), err
 }
 
@@ -3676,7 +3760,9 @@ func (e *Engine) cloneRemote(ctx context.Context, st *state.Store, p Pair) (tran
 	defer endListing()
 	var listed atomic.Int64
 	root := strings.Trim(p.RemoteRoot, "/")
-	ig := e.ignoreFor(p)
+	// Without the links check a first sync into a folder that already holds one
+	// wrote the server's files through it, to wherever it leads.
+	ignored := skipLinks(e.ignoreFor(p), engine.NewLinks(p.LocalDir))
 
 	esc := e.escaper.Load()
 	relOf := func(full string, isDir bool) string {
@@ -3754,8 +3840,11 @@ func (e *Engine) cloneRemote(ctx context.Context, st *state.Store, p Pair) (tran
 	// (skipping files already on disk) and returns the download file count + bytes
 	// so the caller can grow the progress total. It filters `remote` in place.
 	plan := func(remote map[string]engine.RemoteState) (actions []engine.Action, dlFiles int, dlBytes int64) {
-		ig.FilterRemote(remote)
 		for rel, r := range remote {
+			if ignored(rel) {
+				delete(remote, rel)
+				continue
+			}
 			if r.IsDir {
 				actions = append(actions, engine.Action{Kind: engine.ActCreateLocalDir, Path: rel})
 				continue
@@ -3809,7 +3898,7 @@ func (e *Engine) cloneRemote(ctx context.Context, st *state.Store, p Pair) (tran
 
 	// The work queue, ordered by the folders chosen to download first
 	// (clonefirst.go). Kept with the pair so a restart mid-clone keeps them.
-	sched := newCloneSched(root, ig.Match)
+	sched := newCloneSched(root, ignored)
 	e.trackClone(pk, p, sched)
 	defer e.untrackClone(pk) // before progEnd's emit (defers run in reverse)
 	defer context.AfterFunc(ctx, sched.stop)()
@@ -3842,7 +3931,7 @@ func (e *Engine) cloneRemote(ctx context.Context, st *state.Store, p Pair) (tran
 	// the carve's. A carved folder that is no longer on the server has nothing
 	// to download. The carves are fixed when the listing starts; one chosen
 	// later still comes first, as its downloads are ranked as they queue.
-	excluded := func(full string) bool { return ig.Match(relOf(full, true)) }
+	excluded := func(full string) bool { return ignored(relOf(full, true)) }
 	list := func(l *cloneListing) {
 		carved := sched.seal(l)
 		var self *transport.Entry
@@ -4572,6 +4661,17 @@ func (e *Engine) finishAction(p Pair, pk string, remote map[string]engine.Remote
 	return problems, false
 }
 
+// endPostRevert ends the time in which a missing file is restored rather than
+// deleted on the server (config.MarkPostRevert). Only for a clean FULL pass:
+// that one has seen the whole folder match the server, a quick check has only
+// seen the part it was about.
+func (e *Engine) endPostRevert(p Pair) {
+	if e.dirs.IsPostRevert(p.LocalDir) {
+		_ = e.dirs.ClearPostRevert(p.LocalDir)
+		slog.Info("post-revert restore window closed", "dir", p.LocalDir)
+	}
+}
+
 // applyPlan filters, executes, and reports a reconciliation plan — shared by the
 // full SyncOnce and the scoped SyncScope, so both behave identically once a plan
 // exists. actions/remote are keyed relative to the pair root regardless of scope.
@@ -4585,6 +4685,12 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	if e.guardStateUnavailable() {
 		return transfer.Stats{}, errGuardStateUnavailable()
 	}
+	// A folder whose move or deletion isn't settled yet is left alone by every
+	// pass until it is (foldermove.go).
+	actions, heldBack := e.dropHeldFolders(PairKey(p.LocalDir, p.RemoteRoot), actions, fullScan)
+	actions, left := keepShared(p.LocalDir, actions, base, remote)
+	heldBack = append(heldBack, left...)
+
 	// Filter out files the server forbids (flagged for the UI) and files the user
 	// blacklisted (dropped silently).
 	blset, _ := e.dirs.LoadBlacklist()
@@ -4592,7 +4698,20 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		abs := filepath.Join(p.LocalDir, filepath.FromSlash(rel))
 		return blset[config.PathKey(abs)]
 	}
-	actions, blocked := engine.FilterBlocked(actions, e.forbidden.Load(), e.escaper.Load(), blacklisted)
+	var ignored []string // sent nowhere: the user blacklisted them
+	actions, blocked := engine.FilterBlocked(actions, e.forbidden.Load(), e.escaper.Load(), func(rel string) bool {
+		if !blacklisted(rel) {
+			return false
+		}
+		ignored = append(ignored, rel)
+		return true
+	})
+	notSent := append([]string(nil), ignored...)
+	for _, b := range blocked {
+		notSent = append(notSent, b.Path)
+	}
+	// Shown with the blocked files, but not unsent: what is in them syncs.
+	blocked = append(blocked, e.refusedCapitals(PairKey(p.LocalDir, p.RemoteRoot))...)
 	// A full reconcile is authoritative (replace the list); a scoped/delta sync only
 	// saw a few paths, so it merges its finds in without clearing the rest.
 	if fullScan {
@@ -4709,7 +4828,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 
 	var heldUploads []string
 	if e.LockingAvailable() {
-		examined, lockedNow := lockScan(remote, e.Account.LoginName, p.LocalDir, p.RemoteRoot)
+		examined, lockedNow := lockScan(remote, e.Account.DAVUser(), p.LocalDir, p.RemoteRoot)
 		// Whatever this pass deletes locally is gone, locks and all (#744).
 		var deleted []string
 		for _, a := range actions {
@@ -4731,7 +4850,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		// Hold back uploads to files somebody else is editing. Uploading now would
 		// hand THEM the conflict when they save, despite them having done nothing
 		// wrong; waiting puts it on whoever ignored the warning instead.
-		actions, heldUploads = engine.FilterLocked(actions, remote, e.Account.LoginName)
+		actions, heldUploads = engine.FilterLocked(actions, remote, e.Account.DAVUser())
 		for _, rel := range heldUploads {
 			slog.Info("holding an upload: someone else has the file open", "path", rel)
 		}
@@ -4754,7 +4873,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	if remoteDeletes > 0 && localRootVanished(p.LocalDir) {
 		slog.Error("data-loss guard: refusing to delete server files while the local folder is missing or empty",
 			"local", p.LocalDir, "remote_deletes", remoteDeletes)
-		e.status("Sync stopped — local folder missing")
+		e.noteGuardStop(p, "Sync stopped — local folder missing", actions)
 		// Surface it: this halts syncing, so the user needs to see why (throttled,
 		// since it would otherwise re-trip on every sync while the folder is gone).
 		e.toastGuardTripped()
@@ -4770,7 +4889,7 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		if total, err := st.BaselineCount(PairKey(p.LocalDir, p.RemoteRoot)); err == nil && bulkDeleteGuardTrips(remoteDeletes, total) {
 			slog.Error("data-loss guard: refusing a bulk server deletion",
 				"local", p.LocalDir, "remote_deletes", remoteDeletes, "known_files", total)
-			e.status("Sync stopped — too many deletions")
+			e.noteGuardStop(p, "Sync stopped — too many deletions", actions)
 			e.toastGuardTripped()
 			return transfer.Stats{}, fmt.Errorf("aborting sync: this pass would delete %d of %d file(s) on the server (%d%%) — refusing a bulk deletion to protect your Nextcloud data. If the sync folder moved or unmounted, restore it; if you really meant this, delete from the Nextcloud web UI, or remove and re-add the sync", remoteDeletes, total, remoteDeletes*100/total)
 		}
@@ -4810,10 +4929,13 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		// Nothing to do — but re-listed dirs still need their etags stamped, or
 		// they are re-listed on every future scan (this quiet case is the common
 		// steady state: our own transfers stale the ancestor dir etags).
-		unfinished := append(append(append([]string(nil), heldUploads...), skippedDamaged...), laneHeld...)
-		maintainDirBaselines(st, pk, base, remote, unfinished)
-		if base != nil && len(skippedDamaged) == 0 && len(laneHeld) == 0 {
+		unfinished := append(append(append(append([]string(nil), heldUploads...), skippedDamaged...), laneHeld...), heldBack...)
+		maintainDirBaselines(st, pk, base, e.withoutHeld(pk, remote), unfinished)
+		if base != nil && len(skippedDamaged) == 0 && len(laneHeld) == 0 && len(heldBack) == 0 {
 			e.clearCheckpoint(st, pk) // clean pass — the crawl's rescue rows served their purpose
+		}
+		if base != nil && fullScan && len(unfinished) == 0 {
+			e.endPostRevert(p)
 		}
 		// A quiet pass must still clear "Scanning…" — nothing else will until the
 		// next delta runs, which used to leave the flyout stuck for minutes.
@@ -4840,6 +4962,16 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	}
 
 	e.status("Syncing…")
+	// Not in the plan although the server still needs them (transfer.Executor.Unsent).
+	unsent := append(append(append(append([]string(nil), heldUploads...), laneHeld...), skippedDamaged...), notSent...)
+	e.conflictMu.Lock()
+	for _, c := range e.conflicts[p.LocalDir] {
+		if c.RemoteRoot == p.RemoteRoot {
+			unsent = append(unsent, c.Path) // still waiting for the user
+		}
+	}
+	e.conflictMu.Unlock()
+	relocated := e.relocatedFolders(pk)
 	var probMu sync.Mutex
 	var problems []string    // paths whose action failed — they poison dir-etag stamping
 	var busyUploads []string // uploads put off while another program has the file open
@@ -4854,6 +4986,9 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		Escaper:    e.escaper.Load(),
 		Workers:    4,
 		Policy:     e.policy,
+		Relocated:  relocated,
+		Unsent:     unsent,
+		Keep:       keepInRelocated(relocated, p.Excludes, base, remote),
 		OnBegin:    func(a engine.Action) { e.jobActionBegin(p, a, remote); e.beginAction(p, a) },
 		OnProgress: func(a engine.Action, delta int64) {
 			e.progBytes.Add(delta)
@@ -4902,20 +5037,16 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	problems = append(problems, heldUploads...)
 	problems = append(problems, laneHeld...) // still transferring in the lane
 	problems = append(problems, skippedDamaged...)
+	problems = append(problems, heldBack...)   // in a folder whose move isn't settled
+	problems = append(problems, ex.Skipped...) // deletions put off
 	for _, c := range ex.Pending {
 		problems = append(problems, c.Path)
 	}
-	if err == nil && len(problems) == 0 && base != nil {
-		// A clean full pass means the local tree now matches the server, so the
-		// post-revert safety net has done its job and normal delete semantics
-		// can resume.
-		if e.dirs.IsPostRevert(p.LocalDir) {
-			_ = e.dirs.ClearPostRevert(p.LocalDir)
-			slog.Info("post-revert restore window closed", "dir", p.LocalDir)
-		}
+	if err == nil && len(problems) == 0 && base != nil && fullScan {
+		e.endPostRevert(p)
 	}
 	if err == nil {
-		maintainDirBaselines(st, pk, base, remote, problems)
+		maintainDirBaselines(st, pk, base, e.withoutHeld(pk, remote), problems)
 		if base != nil && len(problems) == 0 {
 			e.clearCheckpoint(st, pk) // fully clean: every action landed, no conflicts pending
 		}
@@ -4950,6 +5081,9 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 // Local-change-driven syncs use it so a single edit re-scans just its branch
 // instead of the whole tree. scope == "" is equivalent to SyncOnce.
 func (e *Engine) SyncScope(ctx context.Context, p Pair, scope string) (transfer.Stats, error) {
+	if strings.Trim(scope, "/") == "" {
+		return e.SyncOnce(ctx, p)
+	}
 	if e.Paused() {
 		return transfer.Stats{}, nil
 	}
@@ -5008,10 +5142,10 @@ func relsFor(localRoot string, changed []string) (rels []string, ok bool) {
 // file changing directly inside a huge top-level folder costing a full-tree walk.
 // Because all three maps are restricted to the same path set, the diff can only
 // emit actions for those paths (no spurious deletes of unscanned siblings).
-// Renames WITHIN the set are coalesced into server-side moves (see planPaths); a
-// rename split across debounce batches still degrades to delete+upload and is
-// left to the periodic full poll.
-func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (transfer.Stats, error) {
+// Renames WITHIN the set are coalesced into server-side moves: a file's by
+// planPaths, a folder's by moveChangedFolders. One split across debounce batches
+// still degrades to delete+upload.
+func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (stats transfer.Stats, err error) {
 	if e.Paused() {
 		return transfer.Stats{}, nil
 	}
@@ -5031,6 +5165,26 @@ func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (tran
 	}
 	pk := PairKey(p.LocalDir, p.RemoteRoot)
 
+	// A folder that moved goes to the server as one MOVE, and only what else
+	// changed in it is left to sync (foldermove.go).
+	relPaths = append([]string(nil), relPaths...) // the caller's stays as it is
+	for i, rel := range relPaths {
+		relPaths[i] = e.serverSpelling(pk, rel, false)
+	}
+	relPaths, moves, err := e.moveChangedFolders(ctx, st, &p, relPaths)
+	if err != nil {
+		e.noteScanFailure(ctx, err)
+		return moves.stats(), err
+	}
+	if moves.full {
+		stats, err := e.SyncOnce(ctx, p)
+		return moves.stats().Plus(stats), err
+	}
+	defer func() { stats = moves.stats().Plus(stats) }()
+	for i, rel := range relPaths {
+		relPaths[i] = e.serverSpelling(pk, rel, true)
+	}
+
 	base, err := st.LoadBaselinePaths(pk, relPaths)
 	if err != nil {
 		return transfer.Stats{}, err
@@ -5039,8 +5193,12 @@ func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (tran
 	ig := e.ignoreFor(p)
 	local := make(map[string]engine.LocalState, len(relPaths))
 	remote := make(map[string]engine.RemoteState, len(relPaths))
-	trackedAbsent := false
+	trackedAbsent, newDirs := false, false
+	links := engine.NewLinks(p.LocalDir)
 	for _, rel := range relPaths {
+		if link, ok := links.Find(rel); ok {
+			ig.AddExact(link)
+		}
 		if ig.Match(rel) {
 			continue // not synced, so not asked about: its Stat can't fail the pass
 		}
@@ -5083,7 +5241,15 @@ func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (tran
 			continue
 		}
 		if found {
-			remote[rel] = remoteStateFrom(rel, ent, base[rel].MountRoot)
+			rs := remoteStateFrom(rel, ent, base[rel].MountRoot)
+			if _, here := local[rel]; rs.IsDir && !tracked && !here {
+				// About to be made here, and only looked at, not listed. A row
+				// with its etag would say its contents are here too, and the
+				// files in it nobody asked about would never be fetched.
+				rs.ETag = ""
+				newDirs = true
+			}
+			remote[rel] = rs
 		} else if tracked {
 			trackedAbsent = true
 		}
@@ -5103,13 +5269,32 @@ func (e *Engine) SyncPaths(ctx context.Context, p Pair, relPaths []string) (tran
 		}
 	}
 
+	// What the server lost and is still here as last synced would be deleted now.
+	var lost []string
+	for rel, b := range base {
+		l, here := local[rel]
+		if _, there := remote[rel]; here && !there && (b.IsDir && l.IsDir || unchangedSinceSynced(l, b)) && !e.inHeld(pk, rel) {
+			lost = append(lost, rel)
+		}
+	}
+	if unsure, err := e.unsureLost(ctx, st, p, lost, base); err != nil {
+		e.noteScanFailure(ctx, err)
+		return transfer.Stats{}, err
+	} else if unsure {
+		return e.SyncOnce(ctx, p)
+	}
+
 	actions := planPaths(base, remote, local, func(rel string) (string, error) {
 		return transfer.SHA1File(filepath.Join(p.LocalDir, filepath.FromSlash(rel)))
 	})
 	pruneDeadBaselines(st, pk, base, remote, local)
 	// nil base: this remote map is stat-built (not a subtree listing), so it must
 	// never stamp dir etags — only failure-dirtying applies inside applyPlan.
-	return e.applyPlan(ctx, st, p, actions, remote, nil, false) // scoped/delta — merge blocks, don't clear
+	stats, err = e.applyPlan(ctx, st, p, actions, remote, nil, false) // scoped/delta — merge blocks, don't clear
+	if newDirs && err == nil {
+		e.TriggerSync() // fetch what the new folders hold now, not at the next poll
+	}
+	return stats, err
 }
 
 // takeAskedByName reports whether rel was handed to the watcher by name since
@@ -5166,10 +5351,11 @@ func remoteStateFrom(rel string, ent transport.Entry, wasRoot bool) engine.Remot
 // batch, so the pair can be matched (new file's SHA1+size against the vanishing
 // baseline row) and rewritten into a single server-side MOVE.
 //
-// Only moves whose old and new paths land in the SAME batch are caught. A move
-// split across debounce windows still degrades to delete+upload, because the
-// delete has already been applied by the time the new path shows up — the
-// periodic full pass is what covers that case.
+// Only moves of single files whose old and new paths land in the SAME batch are
+// caught here. A file's move split across debounce windows still degrades to
+// delete+upload, because the delete has already been applied by the time the new
+// path shows up. A moved folder never gets this far: moveChangedFolders has
+// settled it before the batch is planned.
 func planPaths(
 	base map[string]engine.BaselineState,
 	remote map[string]engine.RemoteState,
@@ -5213,6 +5399,11 @@ func (e *Engine) syncRemoteDelta(ctx context.Context, p Pair) (transfer.Stats, e
 	if status, _ := st.CloneStatus(pk); status != "done" {
 		return e.SyncOnce(ctx, p)
 	}
+	// A folder MOVE that failed may have been done all the same: only a full
+	// pass, which knows what is here, tells that from a deletion on the server.
+	if e.folderRetrying(pk) {
+		return e.SyncOnce(ctx, p)
+	}
 	// Before the baseline the scan prunes against is read.
 	relisting := e.relistBegin(st, pk, p)
 	if relisting {
@@ -5239,10 +5430,13 @@ func (e *Engine) syncRemoteDelta(ctx context.Context, p Pair) (transfer.Stats, e
 	// Build the ignore matcher up front so it also prunes the PROPFIND descent
 	// (not just filters the result) — ignored trees never get walked on the server.
 	ig := e.ignoreFor(p)
+	// Links too: what sits beneath one has no rows, so every quick check would
+	// list it all again.
+	links := engine.NewLinks(p.LocalDir)
 	tScan := time.Now()
 	cp := newScanCheckpoint(st, pk)
 	remote, err := engine.RemoteScan(ctx, e.client, p.RemoteRoot, engine.ScanOpts{
-		Base: base, Skip: ig.Match, OnEncrypted: e.noteEncrypted, Esc: e.escaper.Load(),
+		Base: base, Skip: skipLinks(ig, links), OnEncrypted: e.noteEncrypted, Esc: e.escaper.Load(),
 		Checkpoint: cp, OnUnholdable: e.unholdableFor(p),
 		Progress: func(dirs int) { e.scanTickCountFor(pk, "server", dirs, "") },
 	})
@@ -5258,6 +5452,15 @@ func (e *Engine) syncRemoteDelta(ctx context.Context, p Pair) (transfer.Stats, e
 	}
 	remoteScan := time.Since(tScan)
 	tDelta := time.Now()
+	if renamed, waited, err := e.takeServerCapitals(st, &p, base, remote, nil); err != nil {
+		return transfer.Stats{}, err
+	} else if waited {
+		endScan()
+		return e.SyncOnce(ctx, p)
+	} else if renamed {
+		ig = e.ignoreFor(p) // an exclude may have been renamed with it
+		ig.FilterRemote(remote)
+	}
 
 	// Restrict to paths whose server state diverged from the baseline: new,
 	// content-changed (etag), type-changed, or removed on the server. Everything
@@ -5292,6 +5495,10 @@ func (e *Engine) syncRemoteDelta(ctx context.Context, p Pair) (transfer.Stats, e
 	local := make(map[string]engine.LocalState)
 	addLocal := func(rel string) {
 		if _, dup := local[rel]; dup {
+			return
+		}
+		if link, ok := links.Find(rel); ok {
+			ig.AddExact(link)
 			return
 		}
 		if fi, serr := os.Stat(filepath.Join(p.LocalDir, filepath.FromSlash(rel))); serr == nil {
@@ -5571,7 +5778,7 @@ func (e *Engine) Run(ctx context.Context, pairs []Pair, onSync func(Pair, transf
 // went to the server since the last line, per method. Deck #599 (17.5M login
 // rows from one client) could not be traced from the log because it records
 // sync passes and transfers, never the requests behind them; this line is the
-// answer to "what is Nimbo actually sending", in every log, without verbose.
+// answer to "what is OtherSync actually sending", in every log, without verbose.
 // Quiet intervals are skipped so an idle client doesn't fill its log.
 func (e *Engine) logRequestVolume(ctx context.Context) {
 	const every = 15 * time.Minute
@@ -5668,6 +5875,10 @@ func (e *Engine) ReloadPairs() error {
 // never be stopped. A pair recorded before Run — e.g. mountSecondaryOnDemand's
 // AddSyncPair, or a mobile AddSyncFolder racing Start — stays in config, and
 // watching begins when Run (or the next ReloadPairs while running) starts it).
+//
+// A pair has one watcher goroutine at a time. If the last one was stopped but
+// its pass hasn't ended yet, the pair waits for it and is then looked at afresh
+// (it may have been removed or held back by then).
 func (e *Engine) startWatcher(p Pair) {
 	key := PairKey(p.LocalDir, p.RemoteRoot)
 	e.watchMu.Lock()
@@ -5677,6 +5888,16 @@ func (e *Engine) startWatcher(p Pair) {
 	}
 	if _, ok := e.watchers[key]; ok {
 		e.watchMu.Unlock()
+		return
+	}
+	if old := e.watchDone[key]; old != nil {
+		if e.watchAgain == nil {
+			e.watchAgain = make(map[string]bool)
+		}
+		e.watchAgain[key] = true
+		runCtx := e.runCtx
+		e.watchMu.Unlock()
+		go e.startWatcherAfter(runCtx, key, old)
 		return
 	}
 	cctx, cancel := context.WithCancel(e.runCtx)
@@ -5695,6 +5916,16 @@ func (e *Engine) startWatcher(p Pair) {
 	e.nudges[key] = nudge
 	e.watchDone[key] = done
 	e.watchMu.Unlock()
+	// Asked again now that the watcher is listed. A gate that closed since the
+	// caller asked is either seen here, or closed late enough for whoever closed
+	// it to find this watcher and stop it.
+	if why := e.HeldReason(p.LocalDir); why != "" {
+		slog.Warn("sync folder held back", "dir", p.LocalDir, "why", why)
+		cancel()
+		e.forgetWatcher(key, done)
+		close(done)
+		return
+	}
 	// The folder syncs (again): if stopWatcher took it out of the lane, let
 	// its large transfers back in (see stopLanePair).
 	if l := e.currentLane(); l != nil {
@@ -5760,15 +5991,45 @@ func (e *Engine) startWatcher(p Pair) {
 			ServerFault:   func(err error) bool { return transport.StatusCode(err) >= 500 },
 		}, syncFn)
 
-		e.watchMu.Lock()
-		delete(e.watchers, key)
-		delete(e.triggers, key)
-		delete(e.triggersFull, key)
-		delete(e.triggersUser, key)
-		delete(e.nudges, key)
-		delete(e.watchDone, key)
-		e.watchMu.Unlock()
+		e.forgetWatcher(key, done)
 	}()
+}
+
+// startWatcherAfter starts a pair's watcher once the one before it (old) has
+// exited, unless the pair was stopped again in the meantime.
+func (e *Engine) startWatcherAfter(runCtx context.Context, key string, old <-chan struct{}) {
+	select {
+	case <-old:
+	case <-runCtx.Done():
+		return
+	}
+	e.watchMu.Lock()
+	again := e.watchAgain[key]
+	delete(e.watchAgain, key)
+	e.watchMu.Unlock()
+	if !again || runCtx.Err() != nil {
+		return
+	}
+	if err := e.ReloadPairs(); err != nil {
+		slog.Warn("could not start watching a folder again", "pair", key, "err", err)
+	}
+}
+
+// forgetWatcher drops the entries of the watcher whose goroutine is ending,
+// known by its done channel. Entries that belong to another watcher stay: one
+// that isn't listed can't be stopped.
+func (e *Engine) forgetWatcher(key string, done chan struct{}) {
+	e.watchMu.Lock()
+	defer e.watchMu.Unlock()
+	if e.watchDone[key] != done {
+		return
+	}
+	delete(e.watchers, key)
+	delete(e.triggers, key)
+	delete(e.triggersFull, key)
+	delete(e.triggersUser, key)
+	delete(e.nudges, key)
+	delete(e.watchDone, key)
 }
 
 // stopWatcher cancels a pair's watcher and clears its deferred conflicts/blocks.
@@ -5777,12 +6038,48 @@ func (e *Engine) stopWatcher(key string) {
 	cancel := e.watchers[key]
 	delete(e.watchers, key)
 	delete(e.triggers, key)
+	delete(e.watchAgain, key)
 	e.watchMu.Unlock()
 	e.forgetPairHealth(key) // a folder that is gone is not a folder that is broken
+	e.clearFolderHolds(key) // nor one that waits for a move
 	if cancel != nil {
 		cancel()
 	}
 	e.stopLanePair(key) // its large transfers too, before the folder goes
+}
+
+// StopFolders stops every folder's watcher and waits for the passes already
+// under way to finish. It reports false if one was still going when the
+// timeout ran out. Watchers start again with the next ReloadPairs unless the
+// pair gate holds them, so a caller about to change what the folders are (the
+// switch to virtual files, clearing a folder) closes the gate first: a pass
+// still running then would read the change as the user's own deletions.
+func (e *Engine) StopFolders(timeout time.Duration) bool {
+	e.watchMu.Lock()
+	keys := make([]string, 0, len(e.watchers))
+	for k := range e.watchers {
+		keys = append(keys, k)
+	}
+	e.watchAgain = nil // nor may one waiting for its turn start
+	// Including watchers stopped a moment ago whose pass hasn't ended yet.
+	dones := make([]chan struct{}, 0, len(e.watchDone))
+	for _, d := range e.watchDone {
+		dones = append(dones, d)
+	}
+	e.watchMu.Unlock()
+	for _, k := range keys {
+		e.stopWatcher(k)
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for _, d := range dones {
+		select {
+		case <-d:
+		case <-deadline.C:
+			return false
+		}
+	}
+	return true
 }
 
 // stopWatcherSync cancels a pair's watcher AND waits for its goroutine — hence
@@ -5797,6 +6094,7 @@ func (e *Engine) stopWatcherSync(key string) {
 	done := e.watchDone[key]
 	delete(e.watchers, key)
 	delete(e.triggers, key)
+	delete(e.watchAgain, key)
 	e.watchMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -5809,6 +6107,7 @@ func (e *Engine) stopWatcherSync(key string) {
 		}
 	}
 	e.stopLanePair(key) // a move must not overlap a large transfer either
+	e.clearFolderHolds(key)
 }
 
 // runPush connects to notify_push and fans events out to all active watchers.

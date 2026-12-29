@@ -1,4 +1,4 @@
-# Builds the Nimbo MSIX package: compiles the GUI exe (windowsgui subsystem) and
+# Builds the OtherSync MSIX package: compiles the GUI exe (windowsgui subsystem) and
 # the IExplorerCommand DLL, stages them with the manifest + logos, packs with
 # makeappx, and signs if a code-signing cert is available.
 #
@@ -41,7 +41,7 @@ param(
     # Client for Nextcloud" for discoverability, accepting that this breaches the
     # naming rule as written; that title must therefore be passed EXPLICITLY on
     # the command line, so it is a choice every time rather than a default.
-    # Either way the description MUST state plainly that Nimbo is not the
+    # Either way the description MUST state plainly that OtherSync is not the
     # official Nextcloud client and is not affiliated with Nextcloud GmbH — that
     # half of the policy is a hard MUST and costs nothing.
     [string]$StoreDisplayName = "OtherSync",  # the name must be reserved on the app in Partner Center first
@@ -176,7 +176,7 @@ if ($Store -or $StoreChannel) {
 # shows for the tray icon in the taskbar settings (GitHub #9), and this build's
 # version. Stamp it into versioninfo.rc, rebuild the resource object go build
 # links, and put both committed files back afterwards whatever happens.
-$guiDir = Join-Path $repo "cmd\nimbo-gui"
+$guiDir = Join-Path $repo "cmd\othersync-gui"
 $verRc  = Join-Path $guiDir "versioninfo.rc"
 $syso   = Join-Path $guiDir "rsrc_windows_amd64.syso"
 $keepRc = [System.IO.File]::ReadAllBytes($verRc)
@@ -200,7 +200,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "windres failed" }
     } finally { Pop-Location }
 
-    & go build -ldflags $ldflags -o (Join-Path $stage "nimbo-gui.exe") ./cmd/nimbo-gui
+    & go build -ldflags $ldflags -o (Join-Path $stage "nimbo-gui.exe") ./cmd/othersync-gui
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 } finally {
     [System.IO.File]::WriteAllBytes($verRc, $keepRc)
@@ -282,8 +282,9 @@ if ($Store) {
     $manifest = $manifest -replace '<DisplayName>[^<]*</DisplayName>', "<DisplayName>$StoreDisplayName</DisplayName>"
     # The Store refuses unvirtualizedResources (policy 10.6.3, 0.2.0.0 rejected
     # 2026-10-19), so the Store package drops it and the Start-menu folder
-    # exclusion that needs it. Store installs are back to the pre-#16 behaviour
-    # for app-window shortcuts; the direct download keeps both.
+    # exclusion that needs it. Store installs get their app-window shortcuts into
+    # Start through a scheduled task instead (shortcutsreal_windows.go), as
+    # Windows 10 does; the direct download keeps both.
     $manifest = [regex]::Replace($manifest, '\s*<virtualization:FileSystemWriteVirtualization>.*?</virtualization:FileSystemWriteVirtualization>', '', 'Singleline')
     $manifest = [regex]::Replace($manifest, '\s*<!-- Only for the Start-menu folder excluded under Properties\. -->\s*<rescap:Capability Name="unvirtualizedResources" />', '')
     if ($manifest -match '<rescap:Capability Name="unvirtualizedResources"|<virtualization:FileSystemWriteVirtualization') {
@@ -293,6 +294,9 @@ if ($Store) {
 [System.IO.File]::WriteAllText(
     (Join-Path $stage "AppxManifest.xml"), $manifest, (New-Object System.Text.UTF8Encoding($false)))
 Copy-Item -Recurse -Force (Join-Path $here "Assets") (Join-Path $stage "Assets")
+# Licence texts travel with the app; Settings shows the notices from its own copy.
+Copy-Item -Force (Join-Path $repo "LICENSE") (Join-Path $stage "LICENSE.txt")
+Copy-Item -Force (Join-Path $repo "cmd\othersync-gui\frontend\public\third-party-notices.txt") (Join-Path $stage "third-party-notices.txt")
 
 # --- resource index (resources.pri) so Windows resolves the qualified asset
 # variants — specifically the "_altform-unplated" taskbar icons, without which

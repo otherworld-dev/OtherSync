@@ -3,7 +3,7 @@ package engine
 import (
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 func TestFilterLocked(t *testing.T) {

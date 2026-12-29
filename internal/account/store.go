@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/atomicfile"
+	"github.com/otherworld-dev/othersync/internal/atomicfile"
 )
 
 // Store is a small JSON-backed collection of account metadata persisted to a

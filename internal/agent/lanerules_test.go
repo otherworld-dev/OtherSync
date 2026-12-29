@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 func TestGateOnLane(t *testing.T) {

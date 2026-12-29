@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 // The long-transfer lane (Deck #702). A sync pass plans everything up front

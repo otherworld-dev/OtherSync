@@ -56,7 +56,7 @@ func extendedPath(path string) string {
 
 // openShared opens path to read the way os.Open does, but sharing delete as
 // well, so an editor's atomic save (a temp file renamed over this one) isn't
-// refused for as long as Nimbo reads the file: minutes, on a large upload.
+// refused for as long as OtherSync reads the file: minutes, on a large upload.
 // The handle goes on reading the version it opened; the replacement is a new
 // file, which the next pass uploads.
 func openShared(path string) (*os.File, error) {

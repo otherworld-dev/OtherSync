@@ -1,4 +1,4 @@
-# Nimbo end-user installer.
+# OtherSync end-user installer.
 #
 # Run this (or double-click "Install Nimbo.bat") to install Nimbo. It trusts
 # Nimbo's signing certificate so Windows will accept the package, then installs

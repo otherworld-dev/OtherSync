@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // "Sync this first" (Deck #702, stage 3): Explorer's context menu asks for one
@@ -87,7 +87,7 @@ func (e *Engine) SyncFirst(abs string) SyncFirstResult {
 			". Review it in Settings and resume if this was expected."}
 	}
 	ig := e.ignoreFor(p)
-	if rel != "" && (ig.Match(rel) || e.blacklisted(abs)) {
+	if rel != "" && (skipLinks(ig, engine.NewLinks(p.LocalDir))(rel) || e.blacklisted(abs)) {
 		return SyncFirstResult{Kind: SyncFirstNotSynced}
 	}
 	fi, err := os.Stat(abs)
@@ -248,6 +248,9 @@ func (e *Engine) localPending(p Pair, pk, rel string, ig *engine.Ignore, l *lane
 		}
 		if r = filepath.ToSlash(r); r == "." {
 			return nil // the sync folder itself has no row and nothing to send
+		}
+		if engine.IsLinkEntry(d) {
+			return nil // a link inside a sync folder is not synced
 		}
 		if ig.Match(r) {
 			if d.IsDir() {

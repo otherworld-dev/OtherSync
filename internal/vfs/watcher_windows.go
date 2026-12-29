@@ -23,11 +23,12 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/psquote"
-	"github.com/otherworld/nimbo/internal/transfer"
-	"github.com/otherworld/nimbo/internal/transport"
-	"github.com/otherworld/nimbo/internal/winname"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/psquote"
+	"github.com/otherworld-dev/othersync/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/winname"
 )
 
 // cfapi seams — package-level function vars so tests can substitute an
@@ -72,6 +73,7 @@ type Watcher struct {
 	blockedNames map[string]bool
 	remoteRoot   string // files-root-relative remote path ("" = account root)
 	ops          Ops
+	links        map[string]bool // links seen here, lower-cased paths (links_windows.go); guarded by mu
 	handle       windows.Handle
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -664,6 +666,9 @@ func (w *Watcher) moveSourceFromChildren(newDir string, candidates []string) (st
 	_ = filepath.WalkDir(newDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == newDir {
 			return nil // an unreadable entry proves nothing; keep looking
+		}
+		if engine.IsLinkEntry(d) {
+			return nil // its identity would be that of whatever it leads to
 		}
 		rel, rerr := filepath.Rel(newDir, p)
 		if rerr != nil {
@@ -1632,6 +1637,10 @@ func (w *Watcher) pruneVanished(full string) bool {
 			dirs = append(dirs, p)
 			return nil
 		}
+		if engine.IsLinkEntry(d) {
+			_ = os.Remove(p) // the link itself; what it leads to is not touched
+			return nil
+		}
 		if mod, merr := cfPlaceholderModified(p); merr != nil || mod {
 			keep = append(keep, p)
 			return nil
@@ -1819,6 +1828,41 @@ func (w *Watcher) localName(remote string) string {
 	return w.ops.Decode(remote)
 }
 
+// dropDisguisedDouble removes full when it is a second entry for a file that is
+// already in the folder under its own name (".htaccess.nimboesc" next to
+// ".htaccess"), and reports whether it did. Older versions let Windows create
+// one whenever it asked for the folder again. It looks like a file of its own,
+// but deleting it deletes the real one on the server, and while it is there
+// escapeCollision refuses every edit of the real one.
+//
+// Both must be placeholders for the same server file, which a genuine file of
+// that name next to a new ".htaccess" is not, and the double must hold no edit.
+func (w *Watcher) dropDisguisedDouble(localDir, full, name string) bool {
+	twin := PlainTwin(localDir, name, w.ops.Decode)
+	if twin == "" {
+		return false
+	}
+	ch, err := cfInspect(full)
+	if err != nil || !ch.Placeholder || !ch.InSync || ch.NeedsUpload {
+		return false
+	}
+	id, err := cfPlaceholderIdentity(full)
+	if err != nil || len(id) == 0 {
+		return false
+	}
+	tid, err := cfPlaceholderIdentity(twin)
+	if err != nil || !strings.EqualFold(string(id), string(tid)) {
+		return false
+	}
+	w.suppressDelete(full) // our own remove, not the user's
+	if err := os.Remove(full); err != nil {
+		w.ops.Log("vfs remove second entry %s: %v", w.remoteFor(full), err)
+		return false
+	}
+	w.ops.Log("vfs removed %s: it was a second entry for %s", w.remoteFor(full), w.remoteFor(twin))
+	return true
+}
+
 // escapeCollision reports the neighbour that already owns the server name a
 // disguised file would be stored under, or "" when there is none. A disguised
 // ".htaccess" is PUT as ".htaccess.nimboesc"; a genuine file called
@@ -1960,6 +2004,9 @@ func (w *Watcher) handleChange(path string) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return // vanished (temp file) — deletions handled separately
+	}
+	if w.noteLink(path, info) {
+		return
 	}
 	ch, err := cfInspect(path)
 	if err != nil {
@@ -2494,6 +2541,9 @@ func (w *Watcher) handleDelete(path string) {
 	if w.isSuppressed(path) {
 		return // we removed this ourselves during down-sync; already gone server-side
 	}
+	if _, err := os.Lstat(path); err != nil && w.linkGone(path) {
+		return
+	}
 	if w.recentlyMoved(path) {
 		w.ops.Log("vfs delete %s skipped: it was moved, not deleted", w.remoteFor(path))
 		return
@@ -2858,6 +2908,10 @@ func (w *Watcher) handleRename(oldPath, newPath string) {
 		return
 	}
 	w.clearBlocked(oldPath) // a name-collision refusal ends with the name; a new file under it is news again
+	if w.isLink(newPath) {
+		w.linkGone(oldPath) // the server's item of the old name, if any, is not this one
+		return
+	}
 	// A rename cannot change dir-ness, so the destination (which exists) settles
 	// it for both ends. Each end is encoded independently: renaming notes.txt to
 	// .htaccess is a MOVE from the raw name to the escaped one.
@@ -3160,7 +3214,7 @@ func (w *Watcher) unsyncedContent(path string) bool {
 // run before its baseline has arrived under the new name.
 func (w *Watcher) repointTree(dir string) (pairs [][2]string, pending []string) {
 	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || p == dir || w.ctx.Err() != nil {
+		if err != nil || p == dir || w.ctx.Err() != nil || engine.IsLinkEntry(d) {
 			return nil
 		}
 		fi, ierr := d.Info()
@@ -3455,6 +3509,10 @@ func (w *Watcher) reconcileDir(rel, knownETag string) bool {
 			continue
 		}
 		full := filepath.Join(localDir, name)
+		if engine.IsLinkEntry(e) {
+			w.isLink(full) // remember it, for when it goes
+			continue       // whatever the server has of that name waits until then
+		}
 		r, inRemote := remoteByName[nameKey(serverName(e))]
 		if !inRemote {
 			// Local has it, server doesn't. Only touch an in-sync placeholder
@@ -3494,7 +3552,7 @@ func (w *Watcher) reconcileDir(rel, knownETag string) bool {
 			// is verifyPlacement's job; this one is the restart safety net.
 			//
 			// Checked BEFORE the dirty rescue below, because a file can be
-			// both: edited, its upload failed, then moved while Nimbo was
+			// both: edited, its upload failed, then moved while OtherSync was
 			// closed. Rescuing it first uploads the edit at the NEW path and
 			// leaves the server's copy stranded at the old one, which the next
 			// pass of the old parent re-creates locally — the user ends up
@@ -3700,6 +3758,10 @@ func (w *Watcher) reconcileDir(rel, knownETag string) bool {
 			subdirs = append(subdirs, subdir{rel: child, etag: r.ETag})
 			continue
 		}
+		// The raw server name of a file that is also here under its own name.
+		if w.dropDisguisedDouble(localDir, full, name) {
+			continue
+		}
 		// Renamed on the server in case only ("report.pdf" -> "Report.pdf"):
 		// the listing still matches, but the server knows the file only by
 		// its new spelling, so an online-only copy would open a 404 and an
@@ -3793,7 +3855,7 @@ func (w *Watcher) reconcileDir(rel, knownETag string) bool {
 		// is a duplicate an Overwrite: T would bury), no data access, and the
 		// bit stays set. Once per start (the first pass is a full sweep): one
 		// identity read per in-sync file is too much for every poll of a large
-		// mount, and the population only grows while Nimbo is running through
+		// mount, and the population only grows while OtherSync is running through
 		// paths that now repoint themselves.
 		if w.fullSweep && ierr == nil && ch.Placeholder && ch.InSync && !ch.NeedsUpload && len(r.Identity) > 0 {
 			// This is also the one open reconcile makes of a healthy-looking
@@ -4124,6 +4186,10 @@ func (w *Watcher) salvage(full string) (kept bool, err error) {
 		}
 		if d.IsDir() {
 			dirs = append(dirs, p)
+			return nil
+		}
+		if engine.IsLinkEntry(d) {
+			kept = true // the user's own; goes with the copy
 			return nil
 		}
 		fi, ierr := d.Info()

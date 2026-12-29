@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // A local move reaches the watcher as two paths: the old name gone, the new name

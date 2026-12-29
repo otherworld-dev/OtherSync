@@ -18,7 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 // unshareWorld builds a root holding the user's own file plus a share "Team"

@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/agent"
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/agent"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // cmdSync reconciles a local folder with a remote folder once and exits.
 //
-//	nimbo sync <local-dir> [remote-dir]
+//	othersync sync <local-dir> [remote-dir]
 func cmdSync(ctx context.Context, args []string) error {
 	if len(args) < 1 || len(args) > 2 {
-		return fmt.Errorf("usage: nimbo sync <local-dir> [remote-dir]")
+		return fmt.Errorf("usage: othersync sync <local-dir> [remote-dir]")
 	}
 	p := agent.Pair{LocalDir: args[0]}
 	if len(args) == 2 {

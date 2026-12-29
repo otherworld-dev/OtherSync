@@ -19,8 +19,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/state"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/state"
 )
 
 // seededFolderPair builds a settled pair holding one folder of n files, so the

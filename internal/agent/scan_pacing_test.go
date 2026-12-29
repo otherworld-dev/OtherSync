@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/pace"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/pace"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // pacingTree builds a root dir plus, under each of tops, n empty subfolders —

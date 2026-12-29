@@ -27,7 +27,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/otherworld/nimbo/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brand"
 )
 
 var (
@@ -134,7 +134,7 @@ func ShellNotifyCreated(path string, isDir bool) {
 // Explorer is the shell registration's display name, which does update.
 func providerName() string { return brand.Current.Name }
 
-// providerID identifies Nimbo as the sync provider (fixed GUID).
+// providerID identifies OtherSync as the sync provider (fixed GUID).
 // {7C9F2B41-5E3A-4D88-9C16-2A0F8B7D3E20}
 var providerID = windows.GUID{
 	Data1: 0x7c9f2b41, Data2: 0x5e3a, Data3: 0x4d88,
@@ -183,7 +183,7 @@ const (
 	cfRegisterFlagDisableOnDemandPopulationOnRoot = 0x00000002
 )
 
-// RegisterSyncRoot registers path as a Nimbo cloud sync root. Idempotent (uses
+// RegisterSyncRoot registers path as an OtherSync cloud sync root. Idempotent (uses
 // the UPDATE flag). The identity is an opaque per-root blob (we use the path).
 func RegisterSyncRoot(path string) error {
 	// DisableOnDemandPopulationOnRoot: we seed the root's top level eagerly, so
@@ -229,6 +229,9 @@ var testRootPolicyOverride *struct {
 }
 
 func registerRoot(path string, hydration, population uint16) error {
+	if name := OtherApp(path); name != "" {
+		return &OtherAppError{Name: name}
+	}
 	pathW, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
@@ -1635,6 +1638,33 @@ func relFromNormalized(syncRoot, normalized string) string {
 	return strings.Trim(p, "/")
 }
 
+// nameOnDisk is rel with each name as the disk has it. Windows itself can ask
+// for a folder in capitals (seen as "\\USERS\TEST USER\..." just after a root
+// was mounted), while the server tells "DOCS" from "Docs": that listing was not
+// found, and asked for again several times a second. A name that isn't there is
+// left as given.
+func nameOnDisk(root, rel string) string {
+	if rel == "" {
+		return ""
+	}
+	names := strings.Split(rel, "/")
+	dir := root
+	for i, name := range names {
+		if pathW, err := windows.UTF16PtrFromString(filepath.Join(dir, name)); err == nil {
+			var fd windows.Win32finddata
+			if h, err := windows.FindFirstFile(pathW, &fd); err == nil {
+				windows.FindClose(h)
+				// Equal but for case only: it also answers to an 8.3 name.
+				if n := windows.UTF16ToString(fd.FileName[:]); strings.EqualFold(n, name) {
+					names[i] = n
+				}
+			}
+		}
+		dir = filepath.Join(dir, names[i])
+	}
+	return strings.Join(names, "/")
+}
+
 func fetchPlaceholdersCallback(info, params uintptr) uintptr {
 	connKey := *(*int64)(unsafe.Pointer(info + ciConnectionKey))
 	transferKey := *(*int64)(unsafe.Pointer(info + ciTransferKey))
@@ -1650,11 +1680,10 @@ func fetchPlaceholdersCallback(info, params uintptr) uintptr {
 	if p.list == nil {
 		return 0
 	}
-	rel := relFromNormalized(p.path, normalized)
-
 	syncDone := make(chan struct{})
 	go func() {
 		defer close(syncDone)
+		rel := nameOnDisk(p.path, relFromNormalized(p.path, normalized))
 		items := p.list(rel)
 		dbg("FETCH_PLACEHOLDERS rel=%q -> %d entries", rel, len(items))
 		dir := filepath.Join(p.path, filepath.FromSlash(rel))
@@ -1943,7 +1972,7 @@ const cfOpTransferPlaceholdersFlagDisableOnDemandPopulation = 0x00000002
 //     includes what is already there; the kernel would answer ALREADY_EXISTS
 //     per entry, but an existing entry with a long identity poisons the
 //     batch just like a new one (measured), and the reporter's stranded
-//     files were root additions made while Nimbo was closed, created by
+//     files were root additions made while OtherSync was closed, created by
 //     exactly such a re-fetch.
 //   - entries with a long identity (longIdentityBytes). They are created
 //     alone through CfCreatePlaceholders, which is allowed while the
@@ -2883,7 +2912,7 @@ func Pinned(path string) bool { return PinStateOf(path) == "pinned" }
 
 // HydrateIfPinned completes the pin contract for one file: Explorer's own
 // verb hydrates as it pins, but Nimbo's context-menu entry and pins applied
-// while Nimbo wasn't running only set the attribute (issue #7). Returns true
+// while OtherSync wasn't running only set the attribute (issue #7). Returns true
 // when it downloaded the file.
 func HydrateIfPinned(path string) (bool, error) {
 	if !PinnedDehydrated(path) {

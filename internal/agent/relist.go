@@ -23,9 +23,9 @@ import (
 	"log/slog"
 	"path/filepath"
 
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/state"
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/state"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 const (

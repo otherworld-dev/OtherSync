@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/pace"
+	"github.com/otherworld-dev/othersync/internal/pace"
 )
 
 // Listing pacing (Deck #1001). Each Client owns one pace.Pacer: every folder

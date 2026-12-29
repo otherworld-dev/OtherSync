@@ -7,17 +7,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 // cmdPair manages the persisted list of sync pairs that the tray/daemon syncs.
 //
-//	nimbo pair add <local-dir> [remote-dir]
-//	nimbo pair list
-//	nimbo pair rm <index>
+//	othersync pair add <local-dir> [remote-dir]
+//	othersync pair list
+//	othersync pair rm <index>
 func cmdPair(_ context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: nimbo pair <add|list|rm> ...")
+		return fmt.Errorf("usage: othersync pair <add|list|rm> ...")
 	}
 	d, err := dirs()
 	if err != nil {
@@ -47,12 +47,12 @@ func cmdPair(_ context.Context, args []string) error {
 
 // pairExclude manages a pair's selective-sync exclude patterns.
 //
-//	nimbo pair exclude <index> list
-//	nimbo pair exclude <index> add <glob>
-//	nimbo pair exclude <index> rm <glob>
+//	othersync pair exclude <index> list
+//	othersync pair exclude <index> add <glob>
+//	othersync pair exclude <index> rm <glob>
 func pairExclude(d config.Dirs, args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: nimbo pair exclude <index> <list|add|rm> [glob]")
+		return fmt.Errorf("usage: othersync pair exclude <index> <list|add|rm> [glob]")
 	}
 	idx, err := strconv.Atoi(args[0])
 	if err != nil {
@@ -78,12 +78,12 @@ func pairExclude(d config.Dirs, args []string) error {
 		return nil
 	case "add":
 		if len(args) != 3 {
-			return fmt.Errorf("usage: nimbo pair exclude <index> add <glob>")
+			return fmt.Errorf("usage: othersync pair exclude <index> add <glob>")
 		}
 		pairs[idx].Excludes = append(pairs[idx].Excludes, args[2])
 	case "rm", "remove":
 		if len(args) != 3 {
-			return fmt.Errorf("usage: nimbo pair exclude <index> rm <glob>")
+			return fmt.Errorf("usage: othersync pair exclude <index> rm <glob>")
 		}
 		out := pairs[idx].Excludes[:0]
 		for _, e := range pairs[idx].Excludes {
@@ -104,7 +104,7 @@ func pairExclude(d config.Dirs, args []string) error {
 
 func pairAdd(d config.Dirs, args []string) error {
 	if len(args) < 1 || len(args) > 2 {
-		return fmt.Errorf("usage: nimbo pair add <local-dir> [remote-dir]")
+		return fmt.Errorf("usage: othersync pair add <local-dir> [remote-dir]")
 	}
 	local, err := filepath.Abs(args[0])
 	if err != nil {
@@ -138,7 +138,7 @@ func pairList(d config.Dirs) error {
 		return err
 	}
 	if len(pairs) == 0 {
-		fmt.Println("No sync pairs configured. Add one: nimbo pair add <local-dir> [remote-dir]")
+		fmt.Println("No sync pairs configured. Add one: othersync pair add <local-dir> [remote-dir]")
 		return nil
 	}
 	for i, p := range pairs {
@@ -149,7 +149,7 @@ func pairList(d config.Dirs) error {
 
 func pairRemove(d config.Dirs, args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: nimbo pair rm <index>")
+		return fmt.Errorf("usage: othersync pair rm <index>")
 	}
 	idx, err := strconv.Atoi(args[0])
 	if err != nil {

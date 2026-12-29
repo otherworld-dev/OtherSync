@@ -6,26 +6,68 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 // fakePlaceholders marks rel paths as placeholders (hydrated unless in dehydrated).
 func fakePlaceholders(t *testing.T, hydrated, dehydrated map[string]bool) {
 	t.Helper()
 	stopFinishedWatchers(t)
-	origP, origR := cfIsPlaceholder, cfRevertPlaceholder
+	origP, origC, origR := cfIsPlaceholder, cfIsCloudFile, cfRevertPlaceholder
 	cfIsPlaceholder = func(fi os.FileInfo, full string) bool {
 		rel := filepath.ToSlash(filepath.Base(full)) // test trees are flat or use full match below
 		_ = rel
 		return hydrated[filepath.ToSlash(full)] || dehydrated[filepath.ToSlash(full)]
 	}
-	t.Cleanup(func() { stopTestWatchers(t); cfIsPlaceholder, cfRevertPlaceholder = origP, origR })
+	cfIsCloudFile = cfIsPlaceholder // these files carry no real cloud tag
+	t.Cleanup(func() {
+		stopTestWatchers(t)
+		cfIsPlaceholder, cfIsCloudFile, cfRevertPlaceholder = origP, origC, origR
+	})
+}
+
+// A junction or a symlink is a reparse point as well, but not a cloud file:
+// it is never counted, turned back or removed, and what it points at is not
+// this folder's.
+func TestScanRevertLeavesLinksAlone(t *testing.T) {
+	dir, target := t.TempDir(), t.TempDir()
+	inside := filepath.Join(target, "inside.txt")
+	if err := os.WriteFile(inside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	junction, link := filepath.Join(dir, "junction"), filepath.Join(dir, "link.txt")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v %s", err, out)
+	}
+	links := []string{junction}
+	if err := os.Symlink(inside, link); err == nil { // needs a privilege not every PC grants
+		links = append(links, link)
+	}
+	plan, err := ScanRevert(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Total() != 0 {
+		t.Errorf("counted as cloud files: %+v", plan)
+	}
+	// Nor if a list says so: what is there now decides.
+	res := RevertPlan{Dehydrated: []string{"junction", "link.txt"}}.Run(context.Background(), dir, nil)
+	if res.Deleted != 0 {
+		t.Errorf("res = %+v", res)
+	}
+	for _, p := range append(links, inside) {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("%s is gone: %v", p, err)
+		}
+	}
 }
 
 func TestScanRevertClassifies(t *testing.T) {
@@ -51,6 +93,29 @@ func TestScanRevertClassifies(t *testing.T) {
 	}
 	if plan.DownloadBytes != 9 {
 		t.Errorf("DownloadBytes = %d, want 9 (the stub's logical size)", plan.DownloadBytes)
+	}
+}
+
+// A folder nobody has opened is empty on disk, so its files can't be counted.
+// It is listed on its own, and never as something left to convert.
+func TestScanRevertListsUnopenedFolders(t *testing.T) {
+	dir := adoptTree(t, "opened/a.txt:4:0")
+	if err := os.MkdirAll(filepath.Join(dir, "opened", "lazy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakePlaceholders(t, nil, nil)
+	orig := cfDirPopulated
+	cfDirPopulated = func(p string) (bool, error) { return filepath.Base(p) != "lazy", nil }
+	t.Cleanup(func() { cfDirPopulated = orig })
+	plan, err := ScanRevert(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(plan.Unopened, []string{"opened/lazy"}) {
+		t.Errorf("Unopened = %v, want [opened/lazy]", plan.Unopened)
+	}
+	if plan.Total() != 0 || len(plan.Left()) != 0 {
+		t.Errorf("an unopened folder counts as work: %+v", plan)
 	}
 }
 
@@ -269,6 +334,40 @@ func TestRevertRunConvertsAndDeletes(t *testing.T) {
 	}
 	if len(seen) != 2 {
 		t.Errorf("progress calls = %v", seen)
+	}
+}
+
+// An online-only file the user opened, edited and saved after the scan holds
+// their only copy of the edit: it is left alone, whatever the plan says. So is
+// one that was replaced by an ordinary file.
+func TestRevertRunKeepsFilesChangedSinceTheScan(t *testing.T) {
+	dir := adoptTree(t, "edited.txt:9:0:stub", "replaced.txt:9:0:stub", "stub.txt:9:0:stub", "gone.txt:9:0:stub")
+	full := func(rel string) string { return filepath.ToSlash(filepath.Join(dir, rel)) }
+	stubs := map[string]bool{full("edited.txt"): true, full("replaced.txt"): true, full("stub.txt"): true, full("gone.txt"): true}
+	fakePlaceholders(t, nil, stubs)
+	plan, err := ScanRevert(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"edited.txt", "replaced.txt", "gone.txt"} {
+		if err := os.Remove(filepath.Join(dir, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rel := range []string{"edited.txt", "replaced.txt"} { // content on disk now
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte("my edit"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delete(stubs, full("replaced.txt")) // not a cloud file any more; edited.txt still is
+	res := plan.Run(context.Background(), dir, nil)
+	for _, rel := range []string{"edited.txt", "replaced.txt"} {
+		if b, err := os.ReadFile(filepath.Join(dir, rel)); err != nil || string(b) != "my edit" {
+			t.Errorf("%s: the user's edit is lost (%v)", rel, err)
+		}
+	}
+	if res.Deleted != 1 || res.Skipped != 3 || res.Failed != 0 {
+		t.Errorf("res = %+v, want 1 deleted 3 skipped", res)
 	}
 }
 

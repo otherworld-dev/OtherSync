@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
-	"github.com/otherworld/nimbo/internal/state"
+	"github.com/otherworld-dev/othersync/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/state"
 )
 
 // removedFixture builds <tmp>/Sync/Big/a.txt with a baseline, and stubs the

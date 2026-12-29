@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // Two uploads of one file at once share its chunk session (the session ID is

@@ -1,4 +1,4 @@
-// Package transport provides the authenticated HTTP layer Nimbo uses to
+// Package transport provides the authenticated HTTP layer OtherSync uses to
 // talk to a Nextcloud server: a shared client with retry/backoff, plus typed
 // helpers for WebDAV (files), OCS (capabilities/notifications) and related
 // endpoints.
@@ -19,15 +19,20 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/otherworld/nimbo/internal/pace"
+	"github.com/otherworld-dev/othersync/internal/pace"
 )
 
 // Client is an authenticated connection to a single Nextcloud server. It is
 // safe for concurrent use.
 type Client struct {
 	server string // base URL, no trailing slash
-	user   string
+	user   string // login name: what the app password belongs to, so it signs every request
 	pass   string // app password
+	// userID is the Nextcloud user ID that names this account's DAV paths
+	// (files, uploads, trash, versions). It is the login name until
+	// ResolveUserID asks the server, and only differs for someone who signs
+	// in with an email address or an LDAP login (GitHub #41).
+	userID atomic.Pointer[string]
 	hc     *http.Client
 	router *router // hc's transport: public + optional local network route (route.go)
 
@@ -47,7 +52,7 @@ type Client struct {
 }
 
 // userAgent identifies the client in server logs and session lists.
-const userAgent = "Nimbo"
+const userAgent = "OtherSync"
 
 // Connection-phase timeouts (vars so tests can shorten them). Per-request
 // contexts bound total time where callers set deadlines, but engine
@@ -114,6 +119,15 @@ func (c *Client) Server() string { return c.server }
 
 // User returns the login name.
 func (c *Client) User() string { return c.user }
+
+// UserID returns the user ID the DAV paths use: the server's answer once
+// ResolveUserID has run, the login name before that.
+func (c *Client) UserID() string {
+	if p := c.userID.Load(); p != nil {
+		return *p
+	}
+	return c.user
+}
 
 // NewRequest builds a request to an absolute URL (typically produced by one of
 // the endpoint helpers) with auth and the standard user agent applied.
@@ -215,7 +229,7 @@ func (c *Client) DoOnce(req *http.Request) (*http.Response, error) {
 
 // send is the single point every request passes through: it tallies the
 // method and, at debug level, logs each request with its outcome. #599 cost an
-// evening because nothing could say what Nimbo was actually sending — the sync
+// evening because nothing could say what OtherSync was actually sending — the sync
 // log only knows about passes and transfers, not the requests behind them.
 // The path is logged, never the query (share tokens, credentials).
 func (c *Client) send(req *http.Request) (*http.Response, error) {

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/officelock"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/officelock"
 )
 
 // lockWarner makes somebody else's lock visible to the local user's editor.

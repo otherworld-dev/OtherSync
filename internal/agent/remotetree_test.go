@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/config"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // The adopt scan (RemoteTree) is minutes long on a big account and is exactly

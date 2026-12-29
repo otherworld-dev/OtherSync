@@ -151,8 +151,24 @@ func UnregisterShellSyncRoot(string) {}
 // MarkInSync is unavailable off Windows (no cloud placeholders to mark).
 func MarkInSync(string, []byte) error { return errors.New("on-demand files are Windows-only") }
 
+// MarkDirPopulated is unavailable off Windows (no cloud placeholders to mark).
+func MarkDirPopulated(string) error { return errors.New("on-demand files are Windows-only") }
+
 // SweepDirsInSync marks nothing off Windows (no cloud placeholders).
 func SweepDirsInSync(string, time.Duration) int { return 0 }
 
 // SweepSettlePins settles nothing off Windows (no cloud placeholders).
 func SweepSettlePins(string, time.Duration) int { return 0 }
+
+// PlaceholderIdentity has no placeholders to read outside Windows.
+func PlaceholderIdentity(string) ([]byte, error) {
+	return nil, errors.New("on-demand files are Windows-only")
+}
+
+// OtherApp is always "" on non-Windows platforms.
+func OtherApp(string) string { return "" }
+
+// OtherAppError is never returned on non-Windows platforms.
+type OtherAppError struct{ Name string }
+
+func (e *OtherAppError) Error() string { return e.Name }

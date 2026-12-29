@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/otherworld/nimbo/internal/push"
+	"github.com/otherworld-dev/othersync/internal/push"
 )
 
 // pushMux serves the DAV probe and a notify_push-shaped websocket at /push/ws.

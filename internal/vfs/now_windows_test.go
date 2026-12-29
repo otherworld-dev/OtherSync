@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 func waitListed(t *testing.T, rec *recorder, rel string) {

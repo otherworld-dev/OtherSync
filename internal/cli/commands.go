@@ -10,15 +10,15 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/otherworld/nimbo/internal/account"
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/account"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // cmdLogin runs the interactive Login Flow v2 against a server URL.
 func cmdLogin(ctx context.Context, args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: nimbo login <server-url>")
+		return fmt.Errorf("usage: othersync login <server-url>")
 	}
 	server := normalizeServer(args[0])
 
@@ -71,7 +71,7 @@ func cmdAccounts(_ context.Context, _ []string) error {
 		return err
 	}
 	if len(st.Accounts) == 0 {
-		fmt.Println("No accounts configured. Run: nimbo login <server-url>")
+		fmt.Println("No accounts configured. Run: othersync login <server-url>")
 		return nil
 	}
 	for i, a := range st.Accounts {
@@ -113,7 +113,7 @@ func cmdLogout(_ context.Context, args []string) error {
 // cmdRm deletes a remote file or directory (recursively).
 func cmdRm(ctx context.Context, args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: nimbo rm <remote-path>")
+		return fmt.Errorf("usage: othersync rm <remote-path>")
 	}
 	remote := strings.Trim(args[0], "/")
 	if remote == "" {
@@ -200,7 +200,7 @@ func cmdLs(ctx context.Context, args []string) error {
 // cmdGet downloads a remote file to a local path (default: its base name).
 func cmdGet(ctx context.Context, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: nimbo get <remote> [local]")
+		return fmt.Errorf("usage: othersync get <remote> [local]")
 	}
 	remote := strings.Trim(args[0], "/")
 	local := path.Base(remote)
@@ -235,7 +235,7 @@ func cmdGet(ctx context.Context, args []string) error {
 // cmdPut uploads a local file to a remote path with a single PUT.
 func cmdPut(ctx context.Context, args []string) error {
 	if len(args) != 2 {
-		return fmt.Errorf("usage: nimbo put <local> <remote>")
+		return fmt.Errorf("usage: othersync put <local> <remote>")
 	}
 	local := args[0]
 	remote := strings.Trim(args[1], "/")

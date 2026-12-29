@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 func TestStateResetTripwire(t *testing.T) {

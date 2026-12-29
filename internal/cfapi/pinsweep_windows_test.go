@@ -15,7 +15,7 @@ import (
 // (2026-08-19): Explorer's "Free up space" merely sets FILE_ATTRIBUTE_UNPINNED
 // and waits for the PROVIDER to dehydrate — and an unpinned item that still
 // has its data reads as a pending operation, drawing sync-pending arrows on
-// the item and every ancestor directory, forever, because Nimbo never reacted.
+// the item and every ancestor directory, forever, because OtherSync never reacted.
 // (The first fix cancelled the request by clearing the pin — wrong: the user
 // asked for space back. Settling means COMPLETING it: dehydrate.)
 //

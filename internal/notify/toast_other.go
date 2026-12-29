@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/gen2brain/beeep"
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // Toast shows a native toast via beeep. Clickable activation is Windows-specific;

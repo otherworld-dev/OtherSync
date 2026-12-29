@@ -31,7 +31,7 @@ func (c *Client) SearchByName(ctx context.Context, term string, limit int) ([]En
 		limit = 50
 	}
 
-	body := fmt.Sprintf(searchRequest, entryProps, xmlEscape(c.user), likePattern(clean), strconv.Itoa(limit))
+	body := fmt.Sprintf(searchRequest, entryProps, xmlEscape(c.UserID()), likePattern(clean), strconv.Itoa(limit))
 	req, err := c.NewRequest(ctx, "SEARCH", c.server+"/remote.php/dav/", strings.NewReader(body))
 	if err != nil {
 		return nil, err

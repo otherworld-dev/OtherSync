@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // Deck #1003. The on-demand adopt scan crawled the whole server to classify the

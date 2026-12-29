@@ -15,7 +15,7 @@ import (
 	"unsafe"
 
 	ole "github.com/go-ole/go-ole"
-	"github.com/otherworld/nimbo/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brand"
 	"golang.org/x/sys/windows"
 )
 
@@ -130,7 +130,7 @@ func deleteHString(h ole.HString) {
 }
 
 // packageFamilyName returns this process's MSIX package family name, or "" when
-// unpackaged. (Duplicated from cmd/nimbo-gui/restart_windows.go for now; the spec
+// unpackaged. (Duplicated from cmd/othersync-gui/restart_windows.go for now; the spec
 // calls for consolidating it into a shared location.)
 func packageFamilyName() string {
 	var length uint32

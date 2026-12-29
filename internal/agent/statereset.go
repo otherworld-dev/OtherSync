@@ -14,7 +14,7 @@ package agent
 import (
 	"log/slog"
 
-	"github.com/otherworld/nimbo/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/brand"
 )
 
 // markPairSynced records that a pair completed its initial clone. Best-effort:

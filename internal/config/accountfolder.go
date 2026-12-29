@@ -10,7 +10,8 @@ import (
 )
 
 // AccountState is the folder setup that belongs to ONE account: where its
-// files live, and the live sync pairs parked while on-demand mode is on.
+// files live, how they are kept (live or on-demand), and the live sync pairs
+// parked while on-demand mode is on.
 //
 // Both used to sit in the global settings file, so every account shared them.
 // That is how a second account was offered, and in on-demand mode mounted, the
@@ -35,6 +36,11 @@ type AccountState struct {
 	// serial), so a different disk given the same drive letter counts as the
 	// drive being away rather than the folder being gone.
 	RootVolume string `json:"rootVolume,omitempty"`
+	// SyncMode is this account's file availability, ModeLive or ModeOnDemand.
+	// "" means it was never recorded (an account from before the choice was
+	// per account), and the old app-wide Settings.SyncMode still decides; see
+	// PinSyncModes.
+	SyncMode string `json:"syncMode,omitempty"`
 }
 
 // AccountStateFile is the path to the account's folder setup. Scoped like

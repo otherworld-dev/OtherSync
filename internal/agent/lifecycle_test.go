@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/config"
+	"github.com/otherworld-dev/othersync/internal/config"
 )
 
 // A pair mutation before Run must not start a watcher (there is no run context

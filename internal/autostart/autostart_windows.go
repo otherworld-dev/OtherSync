@@ -25,7 +25,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/otherworld/nimbo/internal/shellns"
+	"github.com/otherworld-dev/othersync/internal/shellns"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -68,7 +68,7 @@ func (s startupState) String() string {
 // on reports whether Windows will start the app at sign-in in this state.
 func (s startupState) on() bool { return s == stateEnabled || s == stateEnabledByPolicy }
 
-// User-facing refusals. SetAutostart (cmd/nimbo-gui/service.go) hands
+// User-facing refusals. SetAutostart (cmd/othersync-gui/service.go) hands
 // err.Error() unchanged to the Settings page, which shows it in an alert and
 // flips the checkbox back, so these are sentences for a person. They name no
 // product because white-label builds run this code too.

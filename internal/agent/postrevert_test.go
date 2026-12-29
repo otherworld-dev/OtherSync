@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // stubGoneServerChanged sets up what the test VM showed on 2026-09-14: a file
@@ -73,5 +73,62 @@ func TestOutsidePostRevertWindowItStaysAConflict(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p.LocalDir, "f001.txt")); err == nil {
 		t.Error("a genuine deleted-locally conflict was auto-resolved by a download")
+	}
+}
+
+// Every file was on the disk already, so the first pass had nothing to do. It
+// used to leave the window open, and the user's next delete came back.
+func TestPostRevertWindowClosesWhenThereWasNothingToDo(t *testing.T) {
+	f, e, p := seededPair(t, 3)
+	if err := e.dirs.MarkPostRevert(p.LocalDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SyncOnce(context.Background(), p); err != nil {
+		t.Fatalf("first live pass: %v", err)
+	}
+	if e.dirs.IsPostRevert(p.LocalDir) {
+		t.Fatal("post-revert window still open after a clean pass")
+	}
+	gone := filepath.Join(p.LocalDir, "f002.txt")
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SyncOnce(context.Background(), p); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := os.Stat(gone); err == nil || len(f.deletes) != 1 {
+		t.Errorf("a delete after the first pass wasn't sent: back here %v, DELETE %v", err == nil, f.deletes)
+	}
+}
+
+// A quick check after a push only looks at what changed on the server, so it
+// can't tell that the rest of the folder is complete. It used to close the
+// window, and the next full pass deleted what was still missing on the server.
+func TestPostRevertWindowOutlivesAPartialPass(t *testing.T) {
+	f, e, p := stubGoneServerChanged(t)
+	if err := os.Remove(filepath.Join(p.LocalDir, "f002.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.dirs.MarkPostRevert(p.LocalDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.syncRemoteDelta(context.Background(), p); err != nil {
+		t.Fatalf("quick check: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p.LocalDir, "f001.txt")); err != nil {
+		t.Fatalf("the quick check did nothing, so this proves nothing: %v", err)
+	}
+	if !e.dirs.IsPostRevert(p.LocalDir) {
+		t.Error("a partial pass closed the window")
+	}
+	if _, err := e.SyncOnce(context.Background(), p); err != nil {
+		t.Fatalf("full pass: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := os.Stat(filepath.Join(p.LocalDir, "f002.txt")); err != nil || len(f.deletes) != 0 {
+		t.Errorf("the other missing file: %v, DELETE %v", err, f.deletes)
 	}
 }

@@ -10,7 +10,7 @@ import "context"
 type Server struct{}
 
 // Serve does nothing and reports success on non-Windows platforms.
-func Serve(context.Context, func(string) string) (*Server, error) { return &Server{}, nil }
+func Serve(context.Context, Handlers) (*Server, error) { return &Server{}, nil }
 
 // NotifyChange is a no-op on non-Windows platforms.
 func NotifyChange(string) {}

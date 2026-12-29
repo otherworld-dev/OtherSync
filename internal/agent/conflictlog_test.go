@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transfer"
 )
 
 // TestConflictWaitingLogged checks a waiting conflict is logged once when it

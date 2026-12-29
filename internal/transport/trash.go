@@ -18,7 +18,7 @@ type TrashItem struct {
 	IsDir            bool
 }
 
-func (c *Client) trashBase() string { return "/remote.php/dav/trashbin/" + c.user }
+func (c *Client) trashBase() string { return "/remote.php/dav/trashbin/" + c.UserID() }
 
 const trashPropfind = `<?xml version="1.0" encoding="UTF-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:nc="http://nextcloud.org/ns">

@@ -1,4 +1,4 @@
-# Builds and signs a Nimbo release, and publishes betas to GitHub so installed
+# Builds and signs an OtherSync release, and publishes betas to GitHub so installed
 # copies auto-update via the App Installer feed.
 #
 # Stable releases go through /release (merge dev into main, vX.Y.Z tag, changelog

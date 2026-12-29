@@ -86,7 +86,7 @@ func TestClientSessionsAreNotShared(t *testing.T) {
 	}
 }
 
-// RequestCounts is the "what is Nimbo actually sending" answer the logs could
+// RequestCounts is the "what is OtherSync actually sending" answer the logs could
 // not give during #599: a running per-method tally covering every send path
 // (retrying Do and single-shot DoOnce alike), including retried attempts.
 func TestRequestCountsCoverEverySendPath(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // Deck #984, live mode: a server name ending in a space or a dot cannot exist

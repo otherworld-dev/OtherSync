@@ -1,7 +1,7 @@
 package agent
 
 // Deck #1011: straight after a first download, the watcher reports every file
-// Nimbo wrote as a local change, and the scoped sync asked the server about
+// OtherSync wrote as a local change, and the scoped sync asked the server about
 // each one (70 single-path PROPFINDs for a 26-file test tree on the VM; on an
 // account the size of the desktop's, hundreds of thousands).
 

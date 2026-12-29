@@ -12,7 +12,7 @@ import (
 // waitFor polls cond until it holds, failing the test after 5 seconds.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(laneTestLimit)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -21,8 +21,13 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// returnsSoon runs fn and fails the test if it has not returned within 5
-// seconds: something waited for a large transfer it should have left alone.
+// laneTestLimit is how long something that should happen may take. Only a hang
+// ever reaches it (the transfers waited for are held until the test lets go),
+// so it is long enough for a very busy PC.
+const laneTestLimit = 60 * time.Second
+
+// returnsSoon runs fn and fails the test if it has not returned within
+// laneTestLimit: something waited for a large transfer it should have left alone.
 // fn must not call t.Fatal (it runs on another goroutine); pass results out.
 func returnsSoon(t *testing.T, what string, fn func()) {
 	t.Helper()
@@ -30,7 +35,7 @@ func returnsSoon(t *testing.T, what string, fn func()) {
 	go func() { defer close(done); fn() }()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(laneTestLimit):
 		t.Fatalf("%s did not return: it waited for a large transfer", what)
 	}
 }

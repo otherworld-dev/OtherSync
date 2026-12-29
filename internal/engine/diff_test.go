@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"github.com/otherworld/nimbo/internal/transport"
+	"github.com/otherworld-dev/othersync/internal/transport"
 	"sort"
 	"testing"
 	"time"

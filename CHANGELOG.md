@@ -3,6 +3,114 @@
 All notable changes to OtherSync (formerly Nimbo) are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+## [0.6.0] - 2026-12-29
+
+### Added
+
+- Thumbnails in on-demand folders: pictures and other files show their thumbnail
+  in Explorer, and an online-only file uses the server's preview so it isn't
+  downloaded just to draw it (#42).
+- The licences of the open source software OtherSync is built with, under
+  Settings → About → Open source licences.
+- OtherLook on the same PC can offer the accounts you have in OtherSync, so there is
+  no server address to type. It only gets the address and user name, never your
+  password.
+
+### Changed
+
+- A folder moved or renamed in a live folder on this PC is moved on the server in
+  one go, rather than deleted there and uploaded again.
+- Live or virtual files is now chosen for each account, on that account's page in
+  Settings, rather than once for the whole app. Switching one account leaves the
+  others syncing. After updating every account keeps the choice you had.
+- After going back to live files a folder only starts syncing once the last
+  online-only file in it has been turned back. The account's page says when it is
+  waiting and has a button to finish it, and the flyout says so too.
+- New sign-ins show as OtherSync rather than Nimbo under Settings → Security in
+  Nextcloud. Existing ones keep the old name until you sign in again.
+- The command line tool is now othersync rather than nimbo.
+
+### Fixed
+
+- Share and Version history in the Explorer menu use the account the file belongs
+  to. With several accounts they used the one shown in the app, and a live folder
+  of another account was said not to be synced.
+- The OtherSync menu in Explorer only shows on files and folders inside a sync
+  folder, and Version history no longer shows on folders.
+- Choosing Always keep on this device or Free up space for several files while
+  OtherSync was closed applies to all of them, not just the last one.
+- OtherSync-Setup.exe installs OtherSync for the person who ran it. On a standard
+  Windows account it was installed for the administrator whose password was
+  entered, and the Documents folder opened instead of the app (#43).
+- Accounts that sign in with an email address sync again on Nextcloud 35.0.4,
+  which no longer accepts the email address in file paths (#41).
+- Files locked by an account that signs in with an email address no longer show
+  as locked by someone else.
+- Clicking "Sync paused, needs review" in the flyout opens the account's page in
+  Settings, where the reason, the affected files and the Resume button are.
+- Nextcloud app shortcuts now appear in the Start menu on Windows 10 and on
+  Microsoft Store installs. Ones made with an earlier version turn up after the
+  next start.
+- A switch to live files that is stopped part way, because another account needs
+  signing in again for example, now says so rather than going back to virtual
+  files without a word.
+- The question before switching to live files now also says how many folders you
+  haven't opened yet will download, and how big they are. Only the files in opened
+  folders were counted before, so the download could be a lot bigger than it said.
+- Signing out with "Also remove this device's sync setup & database" ticked now
+  always removes the database. On an account with live files it could be left
+  behind, as the last sync was still closing it.
+- Signing out an account while switching to another one no longer changes which
+  account opens at the next start.
+- Updating from inside the app works when the Windows user name has an accent or
+  an apostrophe in it. Before, the app closed for the update and didn't come
+  back. The update's download address is also checked before use.
+- An account signed out while it was still starting no longer keeps syncing until
+  the app is restarted.
+- A folder removed from syncing, and added again while its last sync was still
+  running, could no longer be stopped. Files deleted from it afterwards were then
+  deleted on the server too.
+- A file moved or renamed on this PC is now only moved on the server. Depending on
+  the two names, a delete of the old one was sent as well.
+- A file edited while an account was being switched from virtual to live files
+  could be deleted with the edit in it. It is now kept.
+- A folder or file whose name only changed in its capitals on the server is renamed
+  here as well. Before, it could end up deleted on both sides.
+- Right after leaving virtual files, a missing file is always restored rather than
+  deleted on the server, even if the app can't read which folders that applies to.
+- That restoring now stops as soon as the folder is complete, and not before. If
+  nothing was missing it carried on, so a file you deleted came back, and a quick
+  sync in between could end it early, after which files still missing here were
+  deleted on the server.
+- Linux: app windows open the app rather than staying on the loading screen, links
+  to other sites open in your browser, the flyout opens beside the panel and from
+  the tray menu, and signing in says what to do when there is no password store.
+- An account that isn't syncing because another account uses its folder says so on
+  its page and in the flyout. It used to say "Up to date". With virtual files it
+  also starts syncing as soon as the folder is free, rather than at the next start.
+- Switching to virtual files in a folder another sync app is running on (OneDrive or
+  the official Nextcloud client, for example) is refused before anything changes, and
+  the message names the app. It used to leave the account not syncing, and on some
+  versions of Windows it took the folder over from the other app.
+- Virtual files: opening a folder no longer leads to the same request to the server
+  being repeated several times a second when Windows asks for it in capitals.
+- When a file here and a folder on the server had the same name, the folder could be
+  deleted on the server if it was empty. It is now made here, beside your file's
+  conflicted copy.
+- The flyout keeps saying that syncing has stopped, or that a folder is paused for
+  review, for as long as it is true. The next quiet check used to put "Up to date"
+  over it.
+- A folder link (junction or symlink) inside a sync folder is now left alone. With
+  live files it failed on every sync and was renamed to a conflicted copy, and with
+  virtual files it went to the server as an empty folder.
+- A folder that came back in a quick sync could be missing some of its files.
+- With virtual files, a file the server keeps under another name (such as
+  `.htaccess`) no longer turns up twice in the folder after a restart or a switch
+  to virtual files. The extra entry also stopped edits to the real file from
+  uploading, one left by an earlier version is removed.
+
 ## [0.5.0] - 2026-12-02
 
 A new look in the Other family colours, and each account gets its own entry in

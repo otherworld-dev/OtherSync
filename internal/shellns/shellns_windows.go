@@ -1,6 +1,6 @@
 //go:build windows
 
-// Package shellns adds (and removes) a Nimbo root in the Windows Explorer
+// Package shellns adds (and removes) an OtherSync root in the Windows Explorer
 // navigation pane. It uses the documented "delegate folder" namespace pattern —
 // a CLSID under HKCU that shell32 hosts and points at a target folder — so it
 // needs no COM code and no administrator rights.
@@ -13,7 +13,7 @@
 // install — the Settings toggle looked like it worked because it was reading
 // back its own virtual write, while the navigation pane kept whatever an old
 // unpackaged build had left in the real HKCU. It is the same trap the tray-icon
-// migration documents in applyUpdate (cmd/nimbo-gui/restart_windows.go).
+// migration documents in applyUpdate (cmd/othersync-gui/restart_windows.go).
 //
 // Packaged builds therefore apply the change from a one-shot SCHEDULED TASK: the
 // Task Scheduler service runs it outside our container, so its writes land in
@@ -48,8 +48,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/otherworld/nimbo/internal/brand"
-	"github.com/otherworld/nimbo/internal/psquote"
+	"github.com/otherworld-dev/othersync/internal/brand"
+	"github.com/otherworld-dev/othersync/internal/psquote"
 )
 
 // ownGUIDPrefix is shared by NavGUID and every EntryGUID, so the app's own
@@ -89,7 +89,7 @@ func nameSpaceKey(guid string) string {
 // Supported reports whether the sidebar entry can be configured here.
 func Supported() bool { return true }
 
-// Enabled reports whether the Nimbo sidebar node is registered.
+// Enabled reports whether the OtherSync sidebar node is registered.
 //
 // Only trustworthy on unpackaged builds. Inside the MSIX container this answers
 // from the package's private hive as soon as any build has written there, so a
@@ -415,7 +415,12 @@ const outOfContainerTimeout = 30 * time.Second
 // first request silently never ran) or had its own task XML deleted by the
 // first script's clean-up before schtasks read it ("schtasks create failed:
 // … The system cannot find the file specified").
-func runOutOfContainer(action, body string) error {
+func runOutOfContainer(action, body string) error { return RunOutOfContainer(action, body) }
+
+// RunOutOfContainer is runOutOfContainer for the app's other out-of-package
+// work (the Start-menu folder). action names the run in the log; body is
+// PowerShell that must reach its end, whatever happens in it.
+func RunOutOfContainer(action, body string) error {
 	outOfContainerMu.Lock()
 	defer outOfContainerMu.Unlock()
 
@@ -440,16 +445,14 @@ func runOutOfContainer(action, body string) error {
 		fmt.Sprintf("Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue\r\n", psQuote(taskXML)) +
 		fmt.Sprintf("Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue\r\n", psQuote(vbs)) +
 		"Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"
-	if err := os.WriteFile(ps1, scriptBytes(script), 0o644); err != nil {
+	if err := os.WriteFile(ps1, ScriptBytes(script), 0o644); err != nil {
 		return err
 	}
 	// The task cannot run powershell.exe directly: a console process gets its
 	// conhost window created BEFORE -WindowStyle Hidden is processed, so every
 	// sync-mode switch flashed a black box. wscript.exe is a windowless host,
 	// and Run's window style 0 creates the console hidden from the start.
-	launcher := "CreateObject(\"WScript.Shell\").Run \"powershell -NoProfile -ExecutionPolicy Bypass -File \"\"" +
-		ps1 + "\"\"\", 0, False\r\n"
-	if err := os.WriteFile(vbs, []byte(launcher), 0o644); err != nil {
+	if err := os.WriteFile(vbs, LauncherBytes(ps1), 0o644); err != nil {
 		return err
 	}
 	xml := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
@@ -539,11 +542,20 @@ func waitGone(path string, timeout time.Duration) error {
 // be psquote's version, which also doubles the typographic quotes.
 func psQuote(s string) string { return psquote.Quote(s) }
 
-// scriptBytes is a script's file content: UTF-8 with a BOM. Without the BOM
+// LauncherBytes is the content of the .vbs that runs the script ps1 with no
+// window. UTF-16 with a BOM, because Windows Script Host reads anything else in
+// the ANSI code page: a user name such as José then gave a path that doesn't
+// exist, and the script silently never ran.
+func LauncherBytes(ps1 string) []byte {
+	return utf16LEBOM("CreateObject(\"WScript.Shell\").Run \"powershell -NoProfile -ExecutionPolicy Bypass -File \"\"" +
+		ps1 + "\"\"\", 0, False\r\n")
+}
+
+// ScriptBytes is a script's file content: UTF-8 with a BOM. Without the BOM
 // Windows PowerShell 5.1 reads the file in the ANSI code page, which garbles
 // any non-ASCII name and can turn a byte of one (0x91-0x92 in cp1252) into a
 // quote that psQuote never saw.
-func scriptBytes(script string) []byte {
+func ScriptBytes(script string) []byte {
 	return append([]byte("\xEF\xBB\xBF"), script...)
 }
 

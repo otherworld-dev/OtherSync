@@ -6,7 +6,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 func TestScopesFor(t *testing.T) {

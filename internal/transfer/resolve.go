@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/engine"
+	"github.com/otherworld-dev/othersync/internal/engine"
 )
 
 // applyMove performs a rename on one side and rebaselines the path. MoveLocal is
@@ -54,6 +54,66 @@ func (e *Executor) applyMove(ctx context.Context, a engine.Action) error {
 		return err
 	}
 	return e.rebaselineFile(ctx, a.Dest)
+}
+
+// MoveFolder moves a whole folder on the server with one MOVE, creating the
+// folders it goes into first, and renames its baseline rows to match. It never
+// replaces something already at to. Nothing is recorded unless the server has
+// the folder in its new place: on an error the rows, and so the next pass, are
+// as they were. done skips the request, for a folder the server is known to
+// have moved already.
+//
+// A MOVE can go through and still come back as an error (the connection
+// dropped, a proxy gave up waiting on a big folder), so on one the server is
+// asked where the folder is now, and the file id settles it.
+func (e *Executor) MoveFolder(ctx context.Context, from, to string, done bool) error {
+	if !done {
+		rows, err := e.State.LoadBaselinePaths(e.PairKey, append(parentsOf(to), from))
+		if err != nil {
+			return err
+		}
+		for _, d := range parentsOf(to) {
+			_, tracked := rows[d]
+			if _, there := e.Remote[d]; tracked || there {
+				continue
+			}
+			if err := e.makeRemoteDir(ctx, d); err != nil {
+				return err
+			}
+		}
+		if err := e.Client.MoveNoReplace(ctx, e.rawRemotePath(from), e.rawRemotePath(to)); err != nil {
+			if !e.serverMoved(ctx, from, to, rows[from].RemoteFileID) {
+				return err
+			}
+			slog.Info("the server moved the folder although the request failed", "to", to, "err", err)
+		}
+	}
+	return e.State.MoveBaselineUnder(e.PairKey, from, to)
+}
+
+// serverMoved reports whether the server has the folder with this file id at to
+// and nothing at from. Anything it can't find out is a no.
+func (e *Executor) serverMoved(ctx context.Context, from, to, fileID string) bool {
+	if fileID == "" {
+		return false
+	}
+	ent, ok, err := e.Client.Stat(ctx, e.rawRemotePath(to))
+	if err != nil || !ok || !ent.IsDir || ent.FileID != fileID {
+		return false
+	}
+	_, still, err := e.Client.Stat(ctx, e.rawRemotePath(from))
+	return err == nil && !still
+}
+
+// parentsOf lists the folders above rel, outermost first.
+func parentsOf(rel string) []string {
+	var out []string
+	for i, c := range rel {
+		if c == '/' {
+			out = append(out, rel[:i])
+		}
+	}
+	return out
 }
 
 // resolution describes how a conflict was settled, for accurate reporting.
@@ -374,11 +434,24 @@ func (e *Executor) resolveConflict(ctx context.Context, a engine.Action) (res re
 // resolveTypeConflict handles a file↔directory change by renaming the local item
 // aside (as a conflicted copy) and clearing the baseline, so the next reconcile
 // brings the remote version down fresh and uploads the aside copy as new.
+//
+// A folder on the server is made here at once. The pass goes on to record every
+// folder it listed as synced, and one that is recorded but not here reads next
+// time as the user deleting it: an empty one was deleted on the server. Its row
+// has no etag, so what it holds is still listed and fetched.
 func (e *Executor) resolveTypeConflict(rel string) error {
 	if _, err := SetAsideAsConflict(e.LocalRoot, rel); err != nil {
 		return err
 	}
-	return e.deleteBaseline(rel)
+	e.markUnsent(rel) // the aside copy goes up with the next pass
+	r, ok := e.Remote[rel]
+	if !ok || !r.IsDir {
+		return e.deleteBaseline(rel)
+	}
+	if err := os.MkdirAll(e.localPath(rel), 0o755); err != nil {
+		return errors.Join(err, e.deleteBaseline(rel))
+	}
+	return e.saveDirBaseline(rel, "", r.FileID, r.MountRoot)
 }
 
 // keepBoth preserves both versions: the local file is set aside as a "conflicted

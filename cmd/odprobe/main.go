@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
-	"github.com/otherworld/nimbo/internal/vfs"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/vfs"
 )
 
 // synthetic remote tree: path -> children; files carry content.

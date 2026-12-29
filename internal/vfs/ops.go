@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/otherworld/nimbo/internal/cfapi"
+	"github.com/otherworld-dev/othersync/internal/cfapi"
 )
 
 // WatcherNow is a snapshot of what the on-demand watcher is doing right now.

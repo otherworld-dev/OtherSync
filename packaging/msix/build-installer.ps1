@@ -1,4 +1,4 @@
-# Assembles a distributable, offline Nimbo installer: the signed MSIX, the signing
+# Assembles a distributable, offline OtherSync installer: the signed MSIX, the signing
 # certificate, and the self-elevating installer. Produces packaging/msix/dist/ and
 # a zip a user can download, unzip, and run "Install Nimbo.bat".
 #
