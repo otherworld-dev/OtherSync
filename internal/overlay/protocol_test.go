@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -152,5 +153,38 @@ func TestInsideRequestWithoutHandler(t *testing.T) {
 	go io.WriteString(w, "IS_INSIDE:C:\\other.txt\n")
 	if line, _ := r.ReadString('\n'); line != "INSIDE:YES\n" {
 		t.Errorf("reply = %q", line)
+	}
+}
+
+func TestListAccounts(t *testing.T) {
+	for name, c := range map[string]struct {
+		h    Handlers
+		want string
+	}{
+		"accounts": {Handlers{Accounts: func() []SharedAccount {
+			return []SharedAccount{{Server: "https://cloud.example.com", Login: "alex"}}
+		}}, `[{"server":"https://cloud.example.com","login":"alex"}]`},
+		"none":       {Handlers{Accounts: func() []SharedAccount { return nil }}, `[]`},
+		"no handler": {Handlers{}, `[]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, w, done := roundTrip(t, c.h)
+			defer done()
+			io.WriteString(w, "LIST_ACCOUNTS\n")
+			head, err := r.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "ACCOUNTS:" + strconv.Itoa(len(c.want)) + "\n"; head != want {
+				t.Fatalf("header = %q, want %q", head, want)
+			}
+			body := make([]byte, len(c.want))
+			if _, err := io.ReadFull(r, body); err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != c.want {
+				t.Errorf("body = %s, want %s", body, c.want)
+			}
+		})
 	}
 }
