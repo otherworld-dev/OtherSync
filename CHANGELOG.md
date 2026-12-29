@@ -5,6 +5,8 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
 ### Added
 
 - Thumbnails in on-demand folders: pictures and other files show their thumbnail
