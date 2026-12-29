@@ -53,12 +53,13 @@ func (s *Server) accept(h Handlers) {
 			defer conn.Close()
 			hh := h
 			// Status answers are harmless, but a thumbnail is a picture of the
-			// user's file: only a process running as the same Windows user (the
-			// shell extension inside their own Explorer) may ask for one. The
+			// user's file and the accounts say where they keep them: only a
+			// process running as the same Windows user (the shell extension
+			// inside their own Explorer, their own OtherLook) may ask. The
 			// pipe's DACL lets any signed-in user connect (see above), which on
 			// a shared PC includes the other users.
-			if hh.Thumbnail != nil && !sameUser(conn) {
-				hh.Thumbnail = nil
+			if !sameUser(conn) {
+				hh.Thumbnail, hh.Accounts = nil, nil
 			}
 			Handle(conn, hh)
 		}()

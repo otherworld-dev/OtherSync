@@ -397,6 +397,7 @@ func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 			Status:    a.fileStatus,
 			Thumbnail: a.thumbnailFor,
 			Inside:    a.insideSyncFolder,
+			Accounts:  a.sharedAccounts,
 		}); err != nil {
 			slog.Warn("overlay status server not started", "err", err)
 		}

@@ -12,6 +12,9 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
   downloaded just to draw it (#42).
 - The licences of the open source software OtherSync is built with, under
   Settings → About → Open source licences.
+- OtherLook on the same PC can offer the accounts you have in OtherSync, so there is
+  no server address to type. It only gets the address and user name, never your
+  password.
 
 ### Changed
 

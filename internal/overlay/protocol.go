@@ -2,6 +2,7 @@ package overlay
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"strconv"
 	"strings"
@@ -19,12 +20,22 @@ import (
 //	IS_INSIDE:<absolute-path>\n                 (request)
 //	INSIDE:YES\n | INSIDE:NO\n                  (reply; is it in a sync folder)
 //
+//	LIST_ACCOUNTS\n                             (request)
+//	ACCOUNTS:<n>\n<n bytes of JSON>             (reply; an array of SharedAccount)
+//
+// LIST_ACCOUNTS is for the other Otherworld apps on this PC (OtherLook), so
+// they can offer the same Nextcloud account without the address being typed
+// again. It never carries a password: the app does its own browser sign-in and
+// gets its own app password. Older versions don't answer it at all, so a
+// client needs a timeout.
+//
 // The thumbnail reply carries the image exactly as the server sent it (PNG or
 // JPEG); the extension decodes it with WIC.
 const (
 	statusPrefix    = "RETRIEVE_FILE_STATUS:"
 	thumbnailPrefix = "RETRIEVE_THUMBNAIL:"
 	insidePrefix    = "IS_INSIDE:"
+	accountsRequest = "LIST_ACCOUNTS"
 )
 
 // Thumbnail size limits. Explorer asks for up to 2560 px on very large icon
@@ -38,6 +49,13 @@ const (
 	maxThumbBytes = 8 << 20
 )
 
+// SharedAccount is what another app on this PC may learn about an account:
+// where it is and who it signs in as. Never add a secret to it.
+type SharedAccount struct {
+	Server string `json:"server"` // base URL, no trailing slash
+	Login  string `json:"login"`
+}
+
 // Handlers answers the requests the shell extension can make.
 type Handlers struct {
 	// Status maps an absolute path to "ok"/"sync"/"warn"/"none".
@@ -49,6 +67,9 @@ type Handlers struct {
 	// the Explorer menu can stay off everything else. Nil answers yes: the
 	// menu is then shown everywhere, as it is when the app isn't running.
 	Inside func(path string) bool
+	// Accounts lists the signed-in accounts for another app to offer. Nil
+	// answers with an empty list.
+	Accounts func() []SharedAccount
 }
 
 // Handle serves requests on one connection until it is closed or fails.
@@ -91,6 +112,21 @@ func Handle(conn io.ReadWriter, h Handlers) {
 				reply = "INSIDE:NO\n"
 			}
 			if _, err := w.WriteString(reply); err != nil {
+				return
+			}
+		case line == accountsRequest:
+			list := []SharedAccount{}
+			if h.Accounts != nil {
+				list = append(list, h.Accounts()...)
+			}
+			body, err := json.Marshal(list)
+			if err != nil {
+				return
+			}
+			if _, err := w.WriteString("ACCOUNTS:" + strconv.Itoa(len(body)) + "\n"); err != nil {
+				return
+			}
+			if _, err := w.Write(body); err != nil {
 				return
 			}
 		default:
