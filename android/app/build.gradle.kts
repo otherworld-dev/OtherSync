@@ -64,8 +64,8 @@ android {
         applicationId = "dev.otherworld.nimbo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.2.1"
+        versionCode = 5
+        versionName = "0.2.2"
 
         // The ABIs the Go core's libgojni.so is built for (see the note at the top).
         ndk {
