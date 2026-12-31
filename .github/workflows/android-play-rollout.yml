@@ -1,0 +1,64 @@
+# Changes how many users get an Android release that is already part way through its
+# rollout on Google Play. android-play-release.yml starts each one at 20%.
+#
+# Run it by hand with "dry run" ticked to have Play check the change without making it.
+
+name: Android Play rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: The release's versionCode
+        required: true
+      rollout:
+        description: Share of users, 1 is everyone
+        type: choice
+        options: ["1", "0.5", "0.2"]
+        default: "1"
+      dry_run:
+        description: Have Play check the change, without making it
+        type: boolean
+        default: true
+
+concurrency: android-play-release
+
+permissions: {}
+
+jobs:
+  rollout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Pinned to a commit SHA, as this job holds the Play credentials.
+      - uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1.327.0
+        with:
+          ruby-version: '3.3'
+
+      - name: Install fastlane
+        run: gem install fastlane -v 2.240.1 --no-document
+
+      - name: Change the rollout
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          ROLLOUT: ${{ inputs.rollout }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          trap 'rm -f play-service-account.json' EXIT
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > play-service-account.json
+          unset PLAY_SERVICE_ACCOUNT_JSON
+          fastlane supply \
+            --package_name dev.otherworld.nimbo \
+            --json_key play-service-account.json \
+            --track production \
+            --version_code "$VERSION_CODE" \
+            --release_status inProgress \
+            --rollout "$ROLLOUT" \
+            --skip_upload_apk true \
+            --skip_upload_aab true \
+            --skip_upload_metadata true \
+            --skip_upload_changelogs true \
+            --skip_upload_images true \
+            --skip_upload_screenshots true \
+            --validate_only "$DRY_RUN"
