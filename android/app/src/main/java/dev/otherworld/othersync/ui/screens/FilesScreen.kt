@@ -367,7 +367,7 @@ private fun DeleteDialog(row: FileRow, onDismiss: () -> Unit, onConfirm: () -> U
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "If your server keeps a trashbin you can restore it from Trash, under the menu on the Sync tab.",
+                    "If your server keeps a trashbin you can restore it from Trash, under the menu on the Files tab.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
