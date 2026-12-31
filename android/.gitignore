@@ -19,6 +19,7 @@ captures/
 *.keystore
 *.jks
 keystore.properties
+play-service-account.json
 
 # Claude session files
 .claude/

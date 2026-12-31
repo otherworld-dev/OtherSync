@@ -1,0 +1,5 @@
+- Smaller download
+- Moved folders are synced in one go, without losing changes
+- Files whose names differ only in capitals are handled safely
+- The sync notice no longer gets stuck on "Starting…"
+- Open source licences added to Settings

@@ -1,0 +1,152 @@
+# Builds the signed Android bundle and uploads it to Google Play, with the changelog
+# from android/fastlane/metadata as "What's new". Runs on an android-vX.Y.Z tag; the
+# desktop app's vX.Y.Z tags never start it.
+#
+# Never make a GitHub release from an android-v tag: the desktop updater reads this
+# repo's releases and can't parse it.
+#
+# Run it by hand with "dry run" ticked to check the signing key and that Play would
+# take the bundle, from any branch, without releasing anything.
+
+name: Android Play release
+
+on:
+  push:
+    tags: ['android-v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Have Play check the bundle, without releasing it
+        type: boolean
+        default: true
+
+concurrency: android-play-release
+
+# The job only reads the repo; the Play upload uses its own service account.
+permissions:
+  contents: read
+
+env:
+  TRACK: production
+  # The share of users a release starts with. Raise it in Play Console.
+  ROLLOUT: "0.2"
+  DRY_RUN: ${{ inputs.dry_run || false }}
+  # The upload key's certificate. Google holds the app signing key.
+  UPLOAD_CERT: EF:AA:63:76:0D:11:4F:DE:34:CA:DB:90:03:9B:2D:F9:62:DE:EC:8A:B0:18:9E:05:D3:66:FA:47:CE:2B:45:E4
+  NDK_VERSION: 27.2.12479018
+
+defaults:
+  run:
+    working-directory: android
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Actions are pinned to commit SHAs, as this job holds the upload key and Play
+    # credentials and a moved tag could otherwise run new code with them.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches versionName
+        run: |
+          name=$(sed -n 's/^ *versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          code=$(sed -n 's/^ *versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts)
+          echo "VERSION_NAME=$name" >> "$GITHUB_ENV"
+          echo "versionName $name, versionCode $code, track $TRACK, rollout $ROLLOUT, dry run $DRY_RUN"
+          if [ "$DRY_RUN" != true ] && { [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" != "android-v$name" ]; }; then
+            echo "::error::Only a tag matching versionName (android-v$name) can be released."
+            exit 1
+          fi
+          if [ ! -f "fastlane/metadata/android/en-GB/changelogs/$code.txt" ]; then
+            echo "::error::Missing android/fastlane/metadata/android/en-GB/changelogs/$code.txt"
+            exit 1
+          fi
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      # Everything below up to the secrets is installed or built before they are on disk.
+      - uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1.327.0
+        with:
+          ruby-version: '3.3'
+
+      - name: Install fastlane
+        run: gem install fastlane -v 2.240.1 --no-document
+
+      # The version app/build.gradle.kts names, or the Go core ships unstripped.
+      - name: Install the NDK
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --install "ndk;$NDK_VERSION" > /dev/null || true
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install gomobile (the version go.mod uses)
+        working-directory: .
+        run: |
+          v="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
+          go install "golang.org/x/mobile/cmd/gomobile@$v" "golang.org/x/mobile/cmd/gobind@$v"
+          gomobile init
+
+      # Same flags as android/scripts/build-core.ps1 and ci.yml, keep them in step.
+      - name: Build the Go core (.aar)
+        working-directory: .
+        run: >-
+          gomobile bind -target android/arm64,android/amd64 -androidapi 26 -javapkg dev.otherworld
+          -ldflags=-extldflags=-Wl,-z,max-page-size=16384
+          -o android/core/othersync-core.aar ./mobile
+
+      - name: Restore the upload key and Play credentials
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+          UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 -d > upload-keystore.jks
+          {
+            echo "storeFile=upload-keystore.jks"
+            echo "storePassword=$UPLOAD_KEYSTORE_PASSWORD"
+            echo "keyAlias=upload"
+            echo "keyPassword=$UPLOAD_KEY_PASSWORD"
+          } > keystore.properties
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > play-service-account.json
+
+      - name: Test and build the bundle
+        run: ./gradlew --no-daemon testPlayReleaseUnitTest bundlePlayRelease
+
+      - name: Check the signing certificate
+        run: keytool -printcert -jarfile app/build/outputs/bundle/playRelease/app-play-release.aab | grep -F "$UPLOAD_CERT"
+
+      # A dry run goes through the whole upload and has Play validate it, then drops it.
+      - name: Upload to Play
+        run: |
+          fastlane supply \
+            --package_name dev.otherworld.nimbo \
+            --json_key play-service-account.json \
+            --aab app/build/outputs/bundle/playRelease/app-play-release.aab \
+            --version_name "$VERSION_NAME" \
+            --track "$TRACK" \
+            --release_status inProgress \
+            --rollout "$ROLLOUT" \
+            --metadata_path fastlane/metadata/android \
+            --skip_upload_metadata true \
+            --skip_upload_images true \
+            --skip_upload_screenshots true \
+            --skip_upload_apk true \
+            --validate_only "$DRY_RUN"
+
+      - name: Remove the upload key and Play credentials
+        if: always()
+        run: rm -f upload-keystore.jks keystore.properties play-service-account.json
