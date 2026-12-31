@@ -96,7 +96,14 @@ class SyncService : LifecycleService() {
 
         // FIRST, before any engine work: OtherSyncCore.startEngine() blocks on the
         // network and the 5-second startForeground window is unforgiving.
-        if (!goForeground("Starting…", null) && !inForeground) {
+        // Opening the app sends another start to a service already running, which
+        // has to show the current state: the collector below only repaints when
+        // something changes, so "Starting…" would stay up until the next sync.
+        val status = OtherSyncCore.status.value
+        val progress = OtherSyncCore.progress.value
+        val resumed = inForeground && status.isNotBlank()
+        val text = if (resumed) notificationText(status, progress) else "Starting…"
+        if (!goForeground(text, if (resumed) percentOf(progress) else null) && !inForeground) {
             // Android refused the foreground start: on Android 15+ a dataSync
             // service may not start in the boot window (unless the app ignores
             // battery optimisation), and on 12+ not from the background at all.
