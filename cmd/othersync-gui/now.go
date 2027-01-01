@@ -93,6 +93,8 @@ type nowInput struct {
 	// OtherProblem: its sync stopped or failed.
 	OtherOffline bool
 	OtherProblem bool
+	// OtherMaint: its server is in maintenance.
+	OtherMaint bool
 	// SignIn lists the other accounts the server turned down, by login, and
 	// SignInID is the first one's ID: their engines are stopped, so nothing
 	// else on the line would mention them (Deck #1130).
@@ -310,6 +312,8 @@ func composeNow(in nowInput, brandName string) NowStatusDTO {
 		switch {
 		case in.OtherOffline:
 			parts = append(parts, in.OtherBusy+" account can't reach its server")
+		case in.OtherMaint:
+			parts = append(parts, in.OtherBusy+" account's server is in maintenance")
 		case in.OtherProblem:
 			parts = append(parts, in.OtherBusy+" account needs attention")
 		default:
@@ -649,7 +653,7 @@ func (a *App) nowStatus(att AttentionInfo) NowStatusDTO {
 	if eng == nil {
 		st := a.Status()
 		state := "idle"
-		if strings.HasPrefix(st, "Can't reach") {
+		if strings.HasPrefix(st, "Can't reach") || st == agent.MaintenanceStatus {
 			state = "offline"
 		}
 		return NowStatusDTO{State: state, Main: st, Progress: -1, Tab: "activity",
@@ -681,6 +685,7 @@ type nowEngine struct {
 	status string
 	since  time.Time           // when status last changed
 	mounts map[string]*odMount // this account's on-demand mounts by local dir
+	maint  bool                // its server is in maintenance
 	down   bool                // its server isn't answering, or a mount can't list its root
 }
 
@@ -768,6 +773,8 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 			down, wait := c.Unreachable(now)
 			ne.down = ne.down || down
 			soonest(&in.revealIn, wait)
+			// Gone altogether beats in maintenance: that is what it was last.
+			ne.maint = !down && c.InMaintenance()
 		}
 		var incomplete, haveCheck bool
 		var oldest time.Time // the least recent mount's last full check (zero = one never finished)
@@ -799,6 +806,9 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 				}
 				haveCheck = true
 			}
+		}
+		if ne.maint {
+			ne.status, ne.down = agent.MaintenanceStatus, false
 		}
 		sn := ne.eng.ScanNow()
 		// The pause before a whole-tree crawl shows at once (it is a wait the
@@ -915,6 +925,7 @@ func (a *App) gatherNow(shown *agent.Engine, att AttentionInfo, now time.Time) n
 			in.OtherBusy = ne.login
 			in.OtherProblem = !busy && prob != "" && !off
 			in.OtherOffline = !busy && off
+			in.OtherMaint = !busy && prob == agent.MaintenanceStatus
 			break
 		}
 	}
@@ -971,7 +982,7 @@ func classifyStatus(s string) (offline bool, problem, working, holding string) {
 		return false, "", "", s
 	case s == "Offline" || strings.HasPrefix(s, "Can't reach your server"):
 		return true, "", "", ""
-	case s == "Error" || s == "Sign in again" || strings.HasPrefix(s, "Sync stopped —") ||
+	case s == "Error" || s == "Sign in again" || s == agent.MaintenanceStatus || strings.HasPrefix(s, "Sync stopped —") ||
 		strings.HasPrefix(s, "Sync paused —") || strings.HasPrefix(s, "Not running:"):
 		return false, s, "", ""
 	case isBusyStatus(s):

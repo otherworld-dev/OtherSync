@@ -63,6 +63,16 @@ func (r *reach) note(sent time.Time, answered bool, now time.Time) {
 	}
 }
 
+// changed tells whoever shows the server's state to look again.
+func (r *reach) changed() {
+	r.mu.Lock()
+	f := r.onChange
+	r.mu.Unlock()
+	if f != nil {
+		f()
+	}
+}
+
 // state reports whether the server is unreachable and, while a failure is not
 // yet old enough to count, how long until it would be with no answer
 // meanwhile (0 = nothing pending).
@@ -82,7 +92,8 @@ func (r *reach) state(now time.Time) (down bool, wait time.Duration) {
 // answer: the connection failed, or a proxy in front of it said the server
 // behind it didn't (502, 504). A certificate the server presents is an answer
 // (a wrong one is a different problem), as is every other status: a 503 is
-// maintenance or a server asking for a breather, which the pacer handles.
+// maintenance (maintenance.go) or a server asking for a breather, which the
+// pacer handles.
 func unanswered(resp *http.Response, err error) bool {
 	if err == nil {
 		return resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout
@@ -107,7 +118,7 @@ func (c *Client) Unreachable(now time.Time) (bool, time.Duration) {
 
 // SetReachFunc sets f to be called (on the request's goroutine, so it must not
 // block) whenever a request to the server fails, or one is answered after a
-// failure.
+// failure, and when the server goes into or comes out of maintenance.
 func (c *Client) SetReachFunc(f func()) {
 	c.router.reach.mu.Lock()
 	c.router.reach.onChange = f

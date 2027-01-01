@@ -332,6 +332,14 @@ func (w *Watcher) Poke() {
 	w.pokeTimer.Reset(pokeDebounce)
 }
 
+// ServerBack retries what failed while the server was away and looks at the
+// server again. A pass that failed to list the root does this by itself when
+// it next succeeds; this is for an outage no pass happened to see.
+func (w *Watcher) ServerBack() {
+	w.retryNow()
+	w.Poke()
+}
+
 // pollLoop periodically reconciles populated directories with the server as a
 // safety net (push-driven Poke handles the common case).
 func (w *Watcher) pollLoop() {

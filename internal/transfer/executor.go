@@ -619,6 +619,7 @@ func (e *Executor) applyTransfer(ctx context.Context, a engine.Action) error {
 		var damaged *ChecksumMismatchError
 		// Another upload of this file running is the same: it is not ours to retry.
 		if err == nil || ctx.Err() != nil || transport.IsLocked(err) || !transport.Retryable(err) ||
+			transport.IsMaintenance(err) || // the next pass, once it is over
 			errors.As(err, &inUse) || errors.As(err, &damaged) || errors.Is(err, ErrUploadInProgress) {
 			break
 		}
@@ -921,7 +922,7 @@ func sleepBackoff(ctx context.Context, attempt int) error {
 	if d > 5*time.Second {
 		d = 5 * time.Second
 	}
-	t := time.NewTimer(d)
+	t := time.NewTimer(transport.Jitter(d))
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

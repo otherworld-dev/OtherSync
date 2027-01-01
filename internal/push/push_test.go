@@ -283,3 +283,40 @@ func TestDialsThroughHTTPClient(t *testing.T) {
 		t.Fatal("handshake did not go through the provided http.Client")
 	}
 }
+
+// Every attempt costs the server a login, so none is made until the ready
+// function says it makes sense (the server is out of maintenance).
+func TestConnectingWaitsUntilReady(t *testing.T) {
+	var conns int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&conns, 1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	c := New(wsURL(srv.URL), "alice", "s3cret")
+	c.SetReadyFunc(func(ctx context.Context) error {
+		select {
+		case <-ready:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	done := make(chan struct{})
+	go func() { _ = c.Run(ctx, func(Event) {}); close(done) }()
+	time.Sleep(200 * time.Millisecond)
+	if n := atomic.LoadInt32(&conns); n != 0 {
+		t.Fatalf("%d attempts before it was ready", n)
+	}
+	close(ready)
+	for deadline := time.Now().Add(3 * time.Second); atomic.LoadInt32(&conns) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no attempt once ready")
+		}
+	}
+	cancel()
+	<-done
+}

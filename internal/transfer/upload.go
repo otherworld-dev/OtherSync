@@ -227,7 +227,7 @@ func uploadSingle(ctx context.Context, c *transport.Client, data []byte, remoteP
 	}
 	for attempt := 0; attempt < chunkAttempts; attempt++ {
 		if attempt > 0 {
-			if !transport.Retryable(err) {
+			if !transport.Retryable(err) || transport.IsMaintenance(err) {
 				return "", "", err
 			}
 			if serr := sleepBackoff(ctx, attempt); serr != nil {
@@ -361,7 +361,7 @@ func putChunkRetry(ctx context.Context, c *transport.Client, uploadID, name stri
 	}
 	for attempt := 0; attempt < chunkAttempts; attempt++ {
 		if attempt > 0 {
-			if !transport.Retryable(err) {
+			if !transport.Retryable(err) || transport.IsMaintenance(err) {
 				return nil, err
 			}
 			if serr := sleepBackoff(ctx, attempt); serr != nil {
@@ -441,13 +441,13 @@ func assembleRetry(ctx context.Context, c *transport.Client, uploadID, remotePat
 			_ = c.DeleteUpload(ctx, uploadID) // poisoned content — start clean next time
 			return "", "", err
 		}
-		mayHaveLanded := transport.Retryable(err) || code == 404 || code == 409
+		mayHaveLanded := transport.Retryable(err) && !transport.IsMaintenance(err) || code == 404 || code == 409
 		if mayHaveLanded && preOK {
 			if e, ok := waitForAssembled(ctx, c, remotePath, size, preETag); ok {
 				return e.ETag, e.FileID, nil
 			}
 		}
-		if !transport.Retryable(err) {
+		if !transport.Retryable(err) || transport.IsMaintenance(err) {
 			return "", "", err // session kept; the caller's backoff retry resumes
 		}
 	}

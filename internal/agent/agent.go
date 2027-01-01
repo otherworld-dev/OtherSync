@@ -97,8 +97,9 @@ type Engine struct {
 	watchMu      sync.Mutex
 	watchers     map[string]context.CancelFunc
 	triggers     map[string]chan struct{}
-	triggersFull map[string]chan struct{} // key -> force-a-full-local-pass trigger (name-rule changes)
-	triggersUser map[string]chan struct{} // key -> a sync the user asked for (not held back by the failure backoff)
+	triggersFull map[string]chan struct{}      // key -> force-a-full-local-pass trigger (name-rule changes)
+	triggersBack map[string]chan time.Duration // key -> the server works again: lift the backoff after this long
+	triggersUser map[string]chan struct{}      // key -> a sync the user asked for (not held back by the failure backoff)
 
 	relistMu     sync.Mutex
 	relistActive string                 // pair key whose one-off re-list is running ("" = none); see relist.go
@@ -251,6 +252,7 @@ type Engine struct {
 	onAuthLost    func() // called when the server rejects our credentials
 	authLostFired bool
 
+	onServerBack   func() // the server is out of maintenance (maintenance.go)
 	onFilesChanged func() // notify_push reported a server-side file change (on-demand reconcile)
 
 	storeMu    sync.Mutex   // guards lazy creation of store
@@ -2647,7 +2649,8 @@ func (e *Engine) resetAuthLost() {
 }
 
 // syncErrKind classifies a sync error so the UI can show a meaningful status:
-// "auth" (credentials rejected), "offline" (network unreachable), or "error".
+// "auth" (credentials rejected), "maintenance" (the server is in maintenance
+// mode), "offline" (network unreachable), or "error".
 //
 // It goes by what the error IS, never by words in its message: the message
 // carries file paths and URLs, and a path with "401" in it (IMG_4012.jpg)
@@ -2663,6 +2666,8 @@ func syncErrKind(err error) string {
 	switch {
 	case code == 401 || errors.Is(err, transport.ErrUnauthorized):
 		return "auth"
+	case transport.IsMaintenance(err):
+		return "maintenance"
 	case errors.Is(err, transport.ErrRetriesExhausted):
 		// Before the code: a request that got a 5xx on every try carries that
 		// status now (Deck #1004), and a server down for every retry is offline.
@@ -3005,7 +3010,8 @@ func (e *Engine) setPushState(up bool) {
 	// also retries uploads that failed during the outage). The first connect
 	// is not a catch-up: startup runs its own full pass.
 	if reconnect {
-		e.TriggerSync()
+		// Not TriggerSync: the backoff an outage leaves behind would drop it.
+		e.serverBack(crawlStagger())
 		if e.onFilesChanged != nil {
 			e.onFilesChanged()
 		}
@@ -3207,6 +3213,9 @@ func (e *Engine) sendTriggers() {
 // held back while a failed pass is being backed off from (see
 // watch.Options.UserSync). No-op until Run has started.
 func (e *Engine) TriggerUserSync() {
+	if e.client != nil {
+		e.client.CheckMaintenanceNow()
+	}
 	e.watchMu.Lock()
 	chans := make([]chan struct{}, 0, len(e.triggersUser))
 	for _, ch := range e.triggersUser {
@@ -3815,6 +3824,9 @@ func (e *Engine) cloneRemote(ctx context.Context, st *state.Store, p Pair) (tran
 					unfinished = append(unfinished, a.Path)
 					unfinishedMu.Unlock()
 				}
+				if transport.IsMaintenance(aerr) {
+					return // held, not this file's failure
+				}
 				ev := activity.Event{Local: p.LocalDir, Path: a.Path, Kind: a.Kind.String()}
 				ev.Err = e.recordActionResult(a, aerr) // humanised + deduped; "" on success
 				e.recorder.Add(ev)
@@ -4024,6 +4036,11 @@ func (e *Engine) cloneRemote(ctx context.Context, st *state.Store, p Pair) (tran
 				if !ok {
 					return
 				}
+				// Held here, not failed one after another: the queue can be
+				// the whole account.
+				if e.client.WaitMaintenance(ctx) != nil {
+					return
+				}
 				s, rerr := newExec(remote).Run(ctx, []engine.Action{a})
 				note(s, rerr)
 			}
@@ -4122,7 +4139,18 @@ func (e *Engine) listCloneFolder(ctx context.Context, st *state.Store, cp *scanC
 		}
 	}
 	if !refused {
-		entries, err := e.client.PacedPropFindRecursive(ctx, full)
+		var entries []transport.Entry
+		var err error
+		for {
+			// Maintenance is not a refusal of this folder: wait it out and ask
+			// again, rather than remember the folder as too big to list.
+			if err = e.client.WaitMaintenance(ctx); err != nil {
+				return err
+			}
+			if entries, err = e.client.PacedPropFindRecursive(ctx, full); !transport.IsMaintenance(err) {
+				break
+			}
+		}
 		if err == nil {
 			visit(entries)
 			return nil
@@ -4253,6 +4281,13 @@ var walkRetryDelays = []time.Duration{15 * time.Second, 30 * time.Second, time.M
 func listPatiently(ctx context.Context, c *transport.Client, dir string) ([]transport.Entry, error) {
 	for i := 0; ; i++ {
 		entries, err := c.PacedPropFind(ctx, dir, 1)
+		if transport.IsMaintenance(err) {
+			if werr := c.WaitMaintenance(ctx); werr != nil {
+				return nil, werr
+			}
+			i-- // waited out, not one of the tries
+			continue
+		}
 		if err == nil || !errors.Is(err, transport.ErrRetriesExhausted) || i >= len(walkRetryDelays) || ctx.Err() != nil {
 			return entries, err
 		}
@@ -4652,6 +4687,9 @@ func (e *Engine) finishAction(p Pair, pk string, remote map[string]engine.Remote
 			problems = append(problems, a.Dest)
 		}
 	}
+	if transport.IsMaintenance(aerr) {
+		return problems, false // held, not this file's failure: no red row for each
+	}
 	ev := activity.Event{Local: p.LocalDir, Path: a.Path, Kind: a.Kind.String()}
 	if a.Dest != "" {
 		ev.Path = a.Path + " → " + a.Dest
@@ -5026,6 +5064,12 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 	if cancelled {
 		err = ctx.Err()
 	}
+	// Transfers that fail don't fail the pass. But if the server went into
+	// maintenance under it, whatever it still had to send is held, and the
+	// caller has to keep it for when the server is back (Deck d1581).
+	if err == nil && stats.Failed > 0 && e.client.InMaintenance() {
+		err = transport.ErrMaintenance
+	}
 	e.setConflicts(p, ex.Pending)
 	// Unresolved conflicts must keep their subtrees re-scanned (a pruned dir would
 	// reconstruct the conflicted file's remote state from the stale baseline and
@@ -5064,6 +5108,8 @@ func (e *Engine) applyPlan(ctx context.Context, st *state.Store, p Pair, actions
 		case "auth":
 			e.status("Sign in again")
 			e.authLost()
+		case "maintenance":
+			e.status(MaintenanceStatus)
 		case "offline":
 			e.status("Offline")
 		default:
@@ -5608,6 +5654,8 @@ func (e *Engine) noteScanFailure(ctx context.Context, err error) {
 	case "auth":
 		e.status("Sign in again")
 		e.authLost()
+	case "maintenance":
+		e.status(MaintenanceStatus)
 	case "offline":
 		e.status("Offline")
 	default:
@@ -5722,6 +5770,7 @@ func (e *Engine) Run(ctx context.Context, pairs []Pair, onSync func(Pair, transf
 	e.seedDevIgnores()          // before any watcher fires its first scan
 	go e.sharesRefreshLoop(ctx) // keeps the shared-folder markers current
 	go e.presenceLoop(ctx)      // keeps the user's Nextcloud presence "online"
+	go e.maintenanceLoop(ctx)   // notices the server coming back from maintenance
 	go e.routeLoop(ctx)         // re-tries the local network address while on public
 	defer e.closeRun()          // lane transfers and the resident baseline cache live only while running
 	// Drop backup entries whose folder is gone. Here, and only here: the config
@@ -5737,6 +5786,7 @@ func (e *Engine) Run(ctx context.Context, pairs []Pair, onSync func(Pair, transf
 	e.triggers = make(map[string]chan struct{})
 	e.triggersFull = make(map[string]chan struct{})
 	e.triggersUser = make(map[string]chan struct{})
+	e.triggersBack = make(map[string]chan time.Duration)
 	e.nudges = make(map[string]chan string)
 	e.watchDone = make(map[string]chan struct{})
 	e.watchMu.Unlock()
@@ -5904,6 +5954,7 @@ func (e *Engine) startWatcher(p Pair) {
 	ext := make(chan struct{}, 1)
 	fullExt := make(chan struct{}, 1)
 	userExt := make(chan struct{}, 1)
+	backExt := make(chan time.Duration, 1)
 	nudge := make(chan string, 16)
 	done := make(chan struct{})
 	e.watchers[key] = cancel
@@ -5913,6 +5964,10 @@ func (e *Engine) startWatcher(p Pair) {
 		e.triggersUser = make(map[string]chan struct{})
 	}
 	e.triggersUser[key] = userExt
+	if e.triggersBack == nil {
+		e.triggersBack = make(map[string]chan time.Duration)
+	}
+	e.triggersBack[key] = backExt
 	e.nudges[key] = nudge
 	e.watchDone[key] = done
 	e.watchMu.Unlock()
@@ -5989,6 +6044,8 @@ func (e *Engine) startWatcher(p Pair) {
 			PushIsOwn:     func(ctx context.Context) bool { return e.pushIsOwn(ctx, key) },
 			FullSyncEvery: time.Hour, // most polls are fast remote-deltas; full walk hourly
 			ServerFault:   func(err error) bool { return transport.StatusCode(err) >= 500 },
+			ServerBack:    backExt,
+			Maintenance:   transport.IsMaintenance,
 		}, syncFn)
 
 		e.forgetWatcher(key, done)
@@ -6115,6 +6172,7 @@ func (e *Engine) runPush(ctx context.Context) {
 	c := push.New(e.caps.NotifyPush.Websocket, e.Account.LoginName, e.secret)
 	c.SetHTTPClient(e.client.HTTPClient()) // follow the local network route; share the session
 	c.SetStatusFunc(e.setPushState)
+	c.SetReadyFunc(e.client.WaitMaintenance)
 	_ = c.Run(ctx, func(ev push.Event) {
 		switch ev.Type {
 		case "notify_file", "notify_file_id":

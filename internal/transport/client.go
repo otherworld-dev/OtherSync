@@ -43,6 +43,8 @@ type Client struct {
 	pacer atomic.Pointer[pace.Pacer]
 	// downGate caps this account's sync downloads at once (pace.go, Deck #1055).
 	downGate atomic.Pointer[pace.Gate]
+	// maint holds everything while the server is in maintenance (maintenance.go).
+	maint maintenance
 	// onWrote hears about each file this client wrote (see SetWroteFunc).
 	onWrote atomic.Pointer[func(remotePath, fileID string)]
 
@@ -169,6 +171,9 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		}
 		resp, err := c.send(r)
 		if err != nil {
+			if IsMaintenance(err) {
+				return nil, err // not a blip: WaitMaintenance is what waits it out
+			}
 			lastErr = err
 			continue
 		}
@@ -233,6 +238,12 @@ func (c *Client) DoOnce(req *http.Request) (*http.Response, error) {
 // log only knows about passes and transfers, not the requests behind them.
 // The path is logged, never the query (share tokens, credentials).
 func (c *Client) send(req *http.Request) (*http.Response, error) {
+	if err := c.maintenanceGate(req.Context()); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close() // as http.Client does with a request it is given
+		}
+		return nil, err
+	}
 	c.countMu.Lock()
 	c.counts[req.Method]++
 	c.countMu.Unlock()
@@ -244,7 +255,13 @@ func (c *Client) send(req *http.Request) (*http.Response, error) {
 	start := time.Now()
 	resp, err := c.hc.Do(req)
 	if err == nil {
-		c.notePushback(resp)
+		if resp.StatusCode == http.StatusServiceUnavailable && c.saysMaintenance(req.Context(), resp) {
+			drain(resp)
+			c.enterMaintenance(time.Now())
+			resp, err = nil, newMaintenanceError()
+		} else {
+			c.notePushback(resp)
+		}
 	}
 	if !debug {
 		return resp, err
@@ -288,7 +305,7 @@ func backoff(attempt int) time.Duration {
 	if d > 8*time.Second {
 		d = 8 * time.Second
 	}
-	return d
+	return Jitter(d)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

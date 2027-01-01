@@ -13,6 +13,7 @@ import (
 
 	"github.com/otherworld-dev/othersync/internal/engine"
 	"github.com/otherworld-dev/othersync/internal/transfer"
+	"github.com/otherworld-dev/othersync/internal/transport"
 )
 
 // The glue between sync passes and the long-transfer lane (lane.go, Deck
@@ -218,7 +219,9 @@ func (e *Engine) laneDone(p Pair, pk string, a engine.Action, scan map[string]en
 		slog.Info("large transfer stopped", "path", a.Path, "op", a.Kind.String())
 	default:
 		e.finishAction(p, pk, scan, a, err)
-		if err == nil {
+		// Held by maintenance is nudged too: the pass can't reach the server
+		// either, and the folder then keeps the path for when it can.
+		if err == nil || transport.IsMaintenance(err) {
 			e.nudgePath(p.LocalDir, p.RemoteRoot, abs)
 		}
 	}
