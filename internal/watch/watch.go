@@ -59,6 +59,23 @@ type Options struct {
 	// small upload getting through says nothing about the heavy pass (Deck
 	// #1004). Nil treats every failure as an outage.
 	ServerFault func(error) bool
+	// ServerBack, if non-nil, says the server works again: push reconnected
+	// (its login goes through the server itself), or maintenance ended. With
+	// nothing held back it runs like an External trigger. Otherwise it lifts
+	// the failure backoff after the delay it carries, and everything that
+	// failed is tried again then; a catch-up sent down External was dropped
+	// by that same backoff, and the next look at the server came up to an
+	// hour after it was back (Deck d1581).
+	//
+	// A server can also be knocked over by the pass itself (Deck #1004), come
+	// back, and be asked for the same again. So the first lift after things
+	// last worked is free, and each one after it waits longer, from
+	// PollInterval up to an hour.
+	ServerBack <-chan time.Duration
+	// Maintenance, if set, says whether a pass failed because the server is in
+	// maintenance. Nothing was asked of the server then, so it is not a
+	// failure to space out retries after: ServerBack says when it is over.
+	Maintenance func(error) bool
 	// PushIsOwn, if set, is asked before a push runs OnPush and says whether
 	// everything the server reported since the last push was our own upload,
 	// already in the baseline; that round is then skipped (Deck d1103). It is
@@ -107,30 +124,49 @@ func runLoop(ctx context.Context, opts Options, sync SyncFunc, events <-chan str
 	if base <= 0 {
 		base = 5 * time.Minute
 	}
+	backoff := func(n int) time.Duration { // after n in a row: base, doubling up to an hour
+		if d := base << uint(min(n-1, 12)); d > 0 && d < time.Hour {
+			return d
+		}
+		return time.Hour
+	}
+	var lifts int          // times ServerBack lifted the backoff since a pass last worked
+	var lastLift time.Time // ...and when it last did
+	inMaintenance := func(err error) bool { return opts.Maintenance != nil && opts.Maintenance(err) }
 	note := func(err error) {
 		if err == nil || ctx.Err() != nil {
 			failStreak = 0
 			holdUntil = time.Time{}
 			lastFault = false
+			lifts = 0
+			return
+		}
+		if inMaintenance(err) {
+			// Held, in case ServerBack never comes, but not counted.
+			if until := time.Now().Add(base); until.After(holdUntil) {
+				holdUntil = until
+			}
+			slog.Info("the server is in maintenance; this folder syncs again when it is back")
 			return
 		}
 		failStreak++
 		lastFault = opts.ServerFault != nil && opts.ServerFault(err)
-		d := base << uint(failStreak-1)
-		if d > time.Hour {
-			d = time.Hour
-		}
+		d := backoff(failStreak)
 		holdUntil = time.Now().Add(d)
 		slog.Warn("sync failing; backing off", "failures", failStreak, "retry_in", d)
 	}
-	holding := func() bool { return failStreak > 0 && time.Now().Before(holdUntil) }
+	holding := func() bool { return time.Now().Before(holdUntil) }
 
+	// A full pass that failed is still owed: only it finds the local changes
+	// nothing reported, made while the app was closed or lost by the watcher.
+	fullOwed := false
 	runSync := func(reason string, changed []string) error {
 		slog.Info("sync triggered", "reason", reason)
 		err := sync(ctx, changed)
 		if err != nil && ctx.Err() == nil {
 			slog.Error("sync failed", "err", err)
 		}
+		fullOwed = err != nil
 		note(err)
 		return err
 	}
@@ -148,6 +184,8 @@ func runLoop(ctx context.Context, opts Options, sync SyncFunc, events <-chan str
 			if !lastFault {
 				note(nil) // it reached the server: lift any outage backoff, as before
 			}
+		case inMaintenance(err):
+			note(err) // kept and tried again, without counting as a failure
 		case ctx.Err() == nil:
 			changeFails++
 			slog.Error("sync failed", "err", err)
@@ -177,10 +215,12 @@ func runLoop(ctx context.Context, opts Options, sync SyncFunc, events <-chan str
 	var debounce <-chan time.Time        // nil until armed by an event
 	changed := make(map[string]struct{}) // local paths touched since the last fire
 	pushed := false                      // a push (no path) is pending for this window
-	userAsked := false                   // ...and the user asked for it (never skipped as our own)
+	mustRun := false                     // ...and it is not a notice of our own upload, so never skipped as one
 	forceFull := false                   // watcher overflowed → recover with a full scan
 	var retry <-chan time.Time           // armed when a sync of local changes failed
 	retryPaths := make(map[string]struct{})
+	var back <-chan time.Time // armed when ServerBack is to lift the backoff
+	var backAt time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -210,11 +250,48 @@ func runLoop(ctx context.Context, opts Options, sync SyncFunc, events <-chan str
 			pushed = true // remote push: reconcile the server delta on the next fire
 			debounce = time.After(opts.Debounce)
 
+		case d := <-opts.ServerBack:
+			if !holding() && len(retryPaths) == 0 && !fullOwed {
+				pushed, mustRun = true, true
+				debounce = time.After(opts.Debounce)
+				break
+			}
+			at := time.Now().Add(d)
+			if lifts > 0 {
+				if t := lastLift.Add(backoff(lifts)); t.After(at) {
+					at = t
+				}
+			}
+			if back == nil || at.Before(backAt) {
+				backAt = at
+				back = time.After(time.Until(at))
+				slog.Info("the server is back; catching up", "in", time.Until(at).Round(time.Second))
+			}
+
+		case <-back:
+			back = nil
+			if failStreak > 0 { // maintenance alone leaves nothing to space out
+				lifts++
+				lastLift = time.Now()
+			}
+			holdUntil = time.Time{}
+			for p := range retryPaths {
+				changed[p] = struct{}{}
+			}
+			retryPaths = make(map[string]struct{})
+			retry = nil
+			if fullOwed {
+				forceFull = true
+			} else {
+				pushed, mustRun = true, true
+			}
+			debounce = time.After(opts.Debounce)
+
 		case <-opts.UserSync:
 			failStreak = 0 // asked for by the user: not a retry to space out
 			holdUntil = time.Time{}
 			pushed = true
-			userAsked = true
+			mustRun = true
 			debounce = time.After(opts.Debounce)
 
 		case <-opts.FullSync:
@@ -228,8 +305,8 @@ func runLoop(ctx context.Context, opts Options, sync SyncFunc, events <-chan str
 				paths = append(paths, p)
 			}
 			changed = make(map[string]struct{})
-			doPush, byUser := pushed, userAsked
-			pushed, userAsked = false, false
+			doPush, must := pushed, mustRun
+			pushed, mustRun = false, false
 
 			// A watcher overflow lost the specific paths, so do a full local scan to
 			// recover — it covers the changed paths and the remote, so skip the rest.
@@ -247,9 +324,12 @@ func runLoop(ctx context.Context, opts Options, sync SyncFunc, events <-chan str
 					for _, p := range paths {
 						retryPaths[p] = struct{}{}
 					}
-					d := opts.RetryChanges << uint(min(changeFails-1, 12))
+					d := opts.RetryChanges << uint(max(0, min(changeFails-1, 12)))
 					if d > time.Hour || d <= 0 {
 						d = time.Hour
+					}
+					if inMaintenance(err) {
+						d = base // only in case ServerBack never comes
 					}
 					retry = time.After(d)
 				}
@@ -257,7 +337,7 @@ func runLoop(ctx context.Context, opts Options, sync SyncFunc, events <-chan str
 			if doPush {
 				if holding() {
 					slog.Debug("push skipped; backing off after failures", "until", holdUntil)
-				} else if !byUser && opts.PushIsOwn != nil && opts.PushIsOwn(ctx) {
+				} else if !must && opts.PushIsOwn != nil && opts.PushIsOwn(ctx) {
 					slog.Info("push skipped; the server only reported our own upload")
 				} else if opts.OnPush != nil {
 					runPush("push")

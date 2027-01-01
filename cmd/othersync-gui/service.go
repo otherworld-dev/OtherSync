@@ -341,7 +341,11 @@ func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 				a.afterStart(func() { a.onAuthLost(nil) })
 				return
 			}
-			a.setStatus("Can't reach your server — retrying")
+			if transport.IsMaintenance(err) {
+				a.setStatus(agent.MaintenanceStatus)
+			} else {
+				a.setStatus("Can't reach your server — retrying")
+			}
 			a.scheduleStartRetry(ctx)
 			return
 		}
@@ -437,6 +441,7 @@ func (a *App) startFrom(ctx context.Context, prev *agent.Engine) {
 	}
 	// notify_push file changes → reconcile on-demand placeholders immediately.
 	eng.SetFilesChangedFunc(a.pokeOnDemand)
+	eng.SetServerBackFunc(func() { a.serverBackOnDemand(eng.Account.ID) })
 
 	// cfapi callbacks (FETCH_DATA/FETCH_PLACEHOLDERS/…) are very chatty during
 	// normal browsing, so log them at debug level — visible only with verbose on.
@@ -604,6 +609,7 @@ func (a *App) startSecondary(ctx context.Context, d config.Dirs, ac account.Acco
 		eng.CopyPauseFrom(prev)
 	}
 	eng.SetFilesChangedFunc(a.pokeOnDemand) // push events reconcile this account's mounts too
+	eng.SetServerBackFunc(func() { a.serverBackOnDemand(id) })
 	eng.SetOverlayRefresh(overlay.NotifyChange)
 	pairs := a.readyFolders(eng)
 	a.addSecondary(id, &secondaryEngine{eng: eng, cancel: cancel})
@@ -1214,7 +1220,7 @@ func (a *App) scheduleStartRetry(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(delay):
+			case <-time.After(transport.Jitter(delay)):
 			}
 			up := func() bool {
 				a.engineMu.Lock()
@@ -1474,6 +1480,11 @@ func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *e
 		shown := vfsDisplayPath(eng.Escaper(), remotePath)
 		// The same file's failed download arrives twice when it was pinned:
 		// once from the stream, once from the watcher (Deck #686).
+		// The server being in maintenance is not that file's failure: its
+		// change is held and goes up later, and the status line says why.
+		if kind != "download" && transport.IsMaintenance(err) {
+			return
+		}
 		if !dedupe.admit(kind, localDir, shown, err) {
 			return
 		}
@@ -1599,6 +1610,9 @@ func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *e
 		items, err := listRemote(rel)
 		if err != nil {
 			slog.Warn("on-demand list failed", "rel", rel, "err", err)
+			if transport.IsMaintenance(err) {
+				return cfapi.ListUnavailable // asking again at once can't help
+			}
 			return nil
 		}
 		// A trailing space or dot: every Win32 path through such a name
@@ -2124,6 +2138,19 @@ func (a *App) pokeOnDemand() {
 	for _, m := range a.mounts() {
 		if w := a.watcherOf(m); w != nil {
 			w.Poke()
+		}
+	}
+}
+
+// serverBackOnDemand has an account's mounts retry what they held while its
+// server was in maintenance.
+func (a *App) serverBackOnDemand(accountID string) {
+	for _, m := range a.mounts() {
+		if m.accountID != accountID {
+			continue
+		}
+		if w := a.watcherOf(m); w != nil {
+			w.ServerBack()
 		}
 	}
 }

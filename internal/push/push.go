@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -58,14 +59,20 @@ type Client struct {
 	wsURL     string
 	user      string
 	pass      string
-	pingEvery time.Duration        // keepalive ping interval (tests shorten it)
-	onStatus  func(connected bool) // optional: connection state for diagnostics
-	hc        *http.Client         // handshake client (nil = http.DefaultClient); see SetHTTPClient
+	pingEvery time.Duration                   // keepalive ping interval (tests shorten it)
+	onStatus  func(connected bool)            // optional: connection state for diagnostics
+	ready     func(ctx context.Context) error // optional: waits until connecting makes sense; see SetReadyFunc
+	hc        *http.Client                    // handshake client (nil = http.DefaultClient); see SetHTTPClient
 }
 
 // SetStatusFunc registers a callback notified when the connection comes up
 // (authenticated) or drops, for surfacing push health in the UI.
 func (c *Client) SetStatusFunc(f func(connected bool)) { c.onStatus = f }
+
+// SetReadyFunc sets f to be called before each connection attempt. It may block
+// until connecting makes sense: every attempt costs the server a login, which a
+// server in maintenance refuses. An error from it ends Run.
+func (c *Client) SetReadyFunc(f func(ctx context.Context) error) { c.ready = f }
 
 // SetHTTPClient makes the websocket handshake go through hc — the sync
 // client's routed http.Client — so push follows the local network route and
@@ -92,6 +99,11 @@ func New(wsURL, user, appPassword string) *Client {
 func (c *Client) Run(ctx context.Context, onEvent func(Event)) error {
 	backoff := time.Second
 	for ctx.Err() == nil {
+		if c.ready != nil {
+			if err := c.ready(ctx); err != nil {
+				return nil // ctx ended
+			}
+		}
 		start := time.Now()
 		err := c.session(ctx, onEvent)
 		c.status(false) // session ended (dropped or failed to connect)
@@ -110,7 +122,7 @@ func (c *Client) Run(ctx context.Context, onEvent func(Event)) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(backoff):
+		case <-time.After(spread(backoff)):
 		}
 		if backoff < 30*time.Second {
 			backoff *= 2
@@ -118,6 +130,10 @@ func (c *Client) Run(ctx context.Context, onEvent func(Event)) error {
 	}
 	return nil
 }
+
+// spread varies d by up to a quarter either way, so clients that lost the same
+// server don't reconnect in step.
+func spread(d time.Duration) time.Duration { return d - d/4 + rand.N(d/2+1) }
 
 // session runs a single connection: dial, authenticate, then read until error.
 func (c *Client) session(ctx context.Context, onEvent func(Event)) error {

@@ -232,6 +232,7 @@ func TestComposeNowReadsEngineStatus(t *testing.T) {
 		{"Can't reach your server — retrying", "offline", "Can't reach the server"},
 		{"Sync stopped — local folder missing", "offline", "Sync stopped — local folder missing"},
 		{"Error", "offline", "Error"},
+		{agent.MaintenanceStatus, "offline", "Server is in maintenance"},
 		{"Sign in again", "offline", "Sign in again"},
 		{"Syncing…", "busy", "Syncing…"},
 		{"Scanning…", "busy", "Scanning…"},
@@ -315,6 +316,7 @@ func TestComposeNowOtherAccountStates(t *testing.T) {
 		{nowInput{OtherBusy: "Work"}, "Work account syncing"},
 		{nowInput{OtherBusy: "Work", OtherOffline: true}, "Work account can't reach its server"},
 		{nowInput{OtherBusy: "Work", OtherProblem: true}, "Work account needs attention"},
+		{nowInput{OtherBusy: "Work", OtherProblem: true, OtherMaint: true}, "Work account's server is in maintenance"},
 	} {
 		tc.in.Now = time.Now()
 		if got := composeNow(tc.in, "Nimbo"); got.Sub != tc.want {

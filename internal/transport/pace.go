@@ -134,15 +134,15 @@ func (c *Client) paced(ctx context.Context, timed bool, list func() ([]Entry, er
 }
 
 // paceOutcome reads a listing's error as a load signal: server distress (5xx,
-// 429, an exhausted retry, a timeout) slows the pace; refusals, missing paths
-// and cancellations say nothing about load. Do retries network failures, so
+// 429, an exhausted retry, a timeout) slows the pace; refusals, missing paths,
+// maintenance (held at the gate, see maintenance.go) and cancellations say nothing about load. Do retries network failures, so
 // being offline also ends as an exhausted retry and slows the pace — harmless,
 // it recovers once listings succeed again.
 func paceOutcome(err error) pace.Outcome {
 	switch {
 	case err == nil:
 		return pace.OK
-	case errors.Is(err, context.Canceled), errors.Is(err, ErrNotFound):
+	case errors.Is(err, context.Canceled), errors.Is(err, ErrNotFound), IsMaintenance(err):
 		return pace.Neutral
 	case errors.Is(err, ErrRetriesExhausted), errors.Is(err, context.DeadlineExceeded):
 		return pace.Overloaded
