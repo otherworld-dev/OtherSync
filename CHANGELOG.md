@@ -18,6 +18,10 @@ All notable changes to OtherSync (formerly Nimbo) are recorded here. The format 
 - After the server had been returning errors, changes made elsewhere could take up to
   an hour to arrive once it was working again. They now follow within about half a
   minute of the push connection coming back.
+- Opening an on-demand folder for the first time while the server was in maintenance
+  could hang the program for a minute or more, or show the folder as empty. Windows
+  now says straight away that the network is unavailable, and the folder fills in the
+  next time you open it after the server is back.
 
 ## [0.6.0] - 2026-12-29
 

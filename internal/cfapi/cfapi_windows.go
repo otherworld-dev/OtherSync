@@ -511,8 +511,20 @@ type HydrateStreamFunc func(ctx context.Context, identity []byte, offset, length
 
 // ListFunc returns the children of a directory (rel is relative to the sync
 // root, "" for the root, forward-slash separated) so they can be populated on
-// demand.
+// demand. nil means the listing failed: Windows asks again at once, several
+// times a second for about half a minute, while the program that opened the
+// folder waits. Return ListUnavailable when asking again can't help yet.
 type ListFunc func(rel string) []PlaceholderInfo
+
+// ListUnavailable is a ListFunc's answer for a server known to be away, such as
+// one in maintenance (Deck d1581). The program that opened the folder is told
+// the network is unavailable straight away, and the folder stays unpopulated,
+// so the next time it is opened Windows asks again.
+var ListUnavailable = []PlaceholderInfo{{Name: "unavailable"}}
+
+func isListUnavailable(items []PlaceholderInfo) bool {
+	return len(items) == 1 && &items[0] == &ListUnavailable[0]
+}
 
 // RenameFunc receives a completed rename or move inside a sync root. Both
 // arguments are absolute local paths (old, then new). Calls are delivered
@@ -659,7 +671,7 @@ func mount(path, displayName, iconPath string, p *provider) (int64, error) {
 	// and scaling to any account size without crawling it up front. Skip seeding
 	// when the folder already has entries (a reconnect of a previous session).
 	if list != nil && dirEmpty(path) {
-		if items := list(""); len(items) > 0 {
+		if items := list(""); len(items) > 0 && !isListUnavailable(items) {
 			if err := CreatePlaceholders(path, items); err != nil {
 				dbg("seed root: %v", err)
 			}
@@ -1068,6 +1080,8 @@ var errReadStalled = errors.New("the hydration stream delivered nothing for too 
 var (
 	execTransfer     = cfTransfer
 	execTransferFail = cfTransferFail
+	// The same for fetchPlaceholdersCallback's "can't list it now".
+	execPlaceholdersFail = cfPlaceholdersFail
 )
 
 // testPieceFlushAfter overrides cfPieceFlushAfter when non-zero. Set ONLY by
@@ -1090,6 +1104,10 @@ func pieceFlushAfter() time.Duration {
 // have failed for any reason), so the generic code is used and the real error
 // goes to the debug log instead.
 const statusUnsuccessful = int32(-1073741823) // 0xC0000001
+
+// statusNetworkUnavailable is STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE
+// (ntstatus.h), for a listing refused because the server is known to be away.
+const statusNetworkUnavailable = int32(-1073688815) // 0xC000CF11
 
 // callbackProcess names the process whose access triggered a callback, for
 // hydration forensics ("who is re-downloading freed files?"). Requires the
@@ -1685,6 +1703,11 @@ func fetchPlaceholdersCallback(info, params uintptr) uintptr {
 		defer close(syncDone)
 		rel := nameOnDisk(p.path, relFromNormalized(p.path, normalized))
 		items := p.list(rel)
+		if isListUnavailable(items) {
+			dbg("FETCH_PLACEHOLDERS rel=%q -> server unavailable", rel)
+			execPlaceholdersFail(connKey, transferKey)
+			return
+		}
 		dbg("FETCH_PLACEHOLDERS rel=%q -> %d entries", rel, len(items))
 		dir := filepath.Join(p.path, filepath.FromSlash(rel))
 		ok := cfTransferPlaceholders(connKey, transferKey, dir, items)
@@ -1955,6 +1978,18 @@ type opParamsTransferPlaceholders struct {
 // 0x1 is STOP_ON_ERROR; DISABLE_ON_DEMAND_POPULATION (mark the dir fully
 // populated so the shell stops re-requesting it) is 0x2.
 const cfOpTransferPlaceholdersFlagDisableOnDemandPopulation = 0x00000002
+
+// cfPlaceholdersFail ends a FETCH_PLACEHOLDERS request with an error, so the
+// program waiting for the folder gets one instead of Windows asking again. The
+// directory is not marked populated.
+func cfPlaceholdersFail(connKey, transferKey int64) {
+	oi := operationInfo{Type: cfOperationTypeTransferPlaceholders, ConnectionKey: connKey, TransferKey: transferKey}
+	oi.StructSize = uint32(unsafe.Sizeof(oi))
+	op := opParamsTransferPlaceholders{CompletionStatus: statusNetworkUnavailable}
+	op.ParamSize = uint32(unsafe.Sizeof(op))
+	hr, _, _ := procCfExecute.Call(uintptr(unsafe.Pointer(&oi)), uintptr(unsafe.Pointer(&op)))
+	dbg("CfExecute(TRANSFER_PLACEHOLDERS) unavailable -> 0x%08x", uint32(hr))
+}
 
 // cfTransferPlaceholders delivers items and reports whether the whole delivery
 // took. dir is the local directory being populated.

@@ -1610,6 +1610,9 @@ func (a *App) mountOnDemandWith(eng *agent.Engine, etags, fileids, mountroots *e
 		items, err := listRemote(rel)
 		if err != nil {
 			slog.Warn("on-demand list failed", "rel", rel, "err", err)
+			if transport.IsMaintenance(err) {
+				return cfapi.ListUnavailable // asking again at once can't help
+			}
 			return nil
 		}
 		// A trailing space or dot: every Win32 path through such a name

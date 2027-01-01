@@ -57,6 +57,9 @@ func Purge(string) error { return nil }
 type HydrateFunc func(identity []byte, offset, length int64) ([]byte, error)
 type ListFunc func(rel string) []PlaceholderInfo
 
+// ListUnavailable mirrors the Windows answer for a server known to be away.
+var ListUnavailable = []PlaceholderInfo{{Name: "unavailable"}}
+
 // HydrateStreamFunc mirrors the Windows provider's streaming hydration type.
 type HydrateStreamFunc func(ctx context.Context, identity []byte, offset, length int64) (io.ReadCloser, error)
 
