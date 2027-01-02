@@ -21,6 +21,9 @@ func (*Watcher) Close() {}
 // Poke does nothing off Windows.
 func (*Watcher) Poke() {}
 
+// ServerBack does nothing off Windows.
+func (*Watcher) ServerBack() {}
+
 // PauseChanged does nothing off Windows.
 func (*Watcher) PauseChanged() {}
 
