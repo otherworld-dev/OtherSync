@@ -33,6 +33,8 @@ type PairHealth struct {
 type pairHealthState struct {
 	mu sync.Mutex
 	m  map[string]pairHealthEntry
+	// failed wakes outageLoop after a failed pass.
+	failed chan struct{}
 }
 
 type pairHealthEntry struct {
@@ -59,6 +61,10 @@ func (e *Engine) notePairResult(p Pair, err error) {
 	entry.localDir = p.LocalDir
 	entry.lastError = err.Error()
 	s.m[key] = entry
+	select {
+	case s.failed <- struct{}{}:
+	default:
+	}
 }
 
 // forgetPairHealth drops a pair's record — for when the pair itself goes, so a
@@ -91,7 +97,7 @@ func (e *Engine) PairHealths() map[string]PairHealth {
 
 func (e *Engine) pairHealth() *pairHealthState {
 	e.pairHealthOnce.Do(func() {
-		e.pairHealthState = &pairHealthState{m: map[string]pairHealthEntry{}}
+		e.pairHealthState = &pairHealthState{m: map[string]pairHealthEntry{}, failed: make(chan struct{}, 1)}
 	})
 	return e.pairHealthState
 }

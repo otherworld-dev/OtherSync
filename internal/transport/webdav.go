@@ -1004,3 +1004,10 @@ func statusError(op, path string, resp *http.Response) error {
 	}
 	return &StatusError{Op: op, Path: path, Code: resp.StatusCode, Status: resp.Status, Snippet: snippet}
 }
+
+// LookOnce asks for the root folder alone, with no retries: whether the server
+// does its work at all, for one small request.
+func (c *Client) LookOnce(ctx context.Context) error {
+	_, err := c.propFindVia(ctx, "", "0", c.DoOnce)
+	return err
+}

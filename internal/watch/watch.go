@@ -60,7 +60,8 @@ type Options struct {
 	// #1004). Nil treats every failure as an outage.
 	ServerFault func(error) bool
 	// ServerBack, if non-nil, says the server works again: push reconnected
-	// (its login goes through the server itself), or maintenance ended. With
+	// (its login goes through the server itself), maintenance ended, or a
+	// server that answered nothing answers again (agent.outageLoop). With
 	// nothing held back it runs like an External trigger. Otherwise it lifts
 	// the failure backoff after the delay it carries, and everything that
 	// failed is tried again then; a catch-up sent down External was dropped
