@@ -5771,6 +5771,7 @@ func (e *Engine) Run(ctx context.Context, pairs []Pair, onSync func(Pair, transf
 	go e.sharesRefreshLoop(ctx) // keeps the shared-folder markers current
 	go e.presenceLoop(ctx)      // keeps the user's Nextcloud presence "online"
 	go e.maintenanceLoop(ctx)   // notices the server coming back from maintenance
+	go e.outageLoop(ctx)        // notices it coming back from anything else
 	go e.routeLoop(ctx)         // re-tries the local network address while on public
 	defer e.closeRun()          // lane transfers and the resident baseline cache live only while running
 	// Drop backup entries whose folder is gone. Here, and only here: the config

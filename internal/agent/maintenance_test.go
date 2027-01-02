@@ -21,11 +21,13 @@ import (
 
 // outageServer puts a fake Nextcloud behind a switch: "up", "maintenance" (as
 // Nextcloud 35 answers WebDAV then), or "error" (a 503 that explains nothing,
-// with a status page that says all is well). It serves notify_push too.
+// with a status page that says all is well), or "heavy" (only the look at the
+// root itself works, every listing fails). It serves notify_push too.
 type outageServer struct {
 	dav     *fakeDAV
 	mode    atomic.Value
 	refused atomic.Int32 // WebDAV requests answered 503
+	looks   atomic.Int32 // looks at the root itself that worked
 	status  atomic.Int32
 	puts    atomic.Int32  // uploads to refuse with maintenance, which then begins
 	drop    chan struct{} // closes the open websocket
@@ -79,7 +81,11 @@ func (s *outageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.mode.Store("maintenance")
 			mode = "maintenance"
 		}
-		if mode == "up" {
+		look := r.Method == "PROPFIND" && r.Header.Get("Depth") == "0" && strings.TrimSuffix(r.URL.Path, "/") == strings.TrimSuffix(davPrefix, "/")
+		if mode == "up" || mode == "heavy" && look {
+			if look {
+				s.looks.Add(1)
+			}
 			s.dav.ServeHTTP(w, r)
 			return
 		}
@@ -241,7 +247,7 @@ func TestPushReconnectingAfterServerErrorsCatchesUp(t *testing.T) {
 		defer e.diagMu.Unlock()
 		return e.lastStatus == "Offline"
 	})
-	if n := s.refused.Load(); n != 4 {
+	if n := s.refused.Load(); n != 4 && n != 5 { // outageLoop's look may be in already
 		t.Errorf("%d tries against an ordinary 503, want 4", n)
 	}
 	s.dav.mu.Lock()
